@@ -1,7 +1,7 @@
 import { sequencer, EASING_NAMES, ease, availableTargets, captureSnapshot, applySnapshot as applySnapshotToScene } from '../animation/sequencer.js';
 import { clipManager } from '../animation/clips.js';
-import { listKnownEvents, eventLabel, playSequence, stopSequence, playClip, stopClip, testFire } from '../animation/triggers.js';
-import { triggerGridHtml } from './triggerGrid.js';
+import { listKnownEvents, eventLabel, playSequence, stopSequence, playClip, stopClip, testFire, listTriggerGroups, onCatalogChange, CHARACTER_SUBJECTS, CHARACTER_EVENTS } from '../animation/triggers.js';
+import { triggerGridHtml, wireTriggerPickers } from './triggerGrid.js';
 import { registry, intToHex } from './registry.js';
 import { selectTarget, poseSlotProxy } from './editorMode.js';
 import { getEditorCameraRef } from './cameraPanel.js';
@@ -1408,6 +1408,31 @@ function deselectKeyframePreview(seq, kf) {
     if (seq.targets[0]?.startsWith('slot:')) poseSlotProxy(seq.targets[0].slice('slot:'.length), null);
 }
 
+// Undo/redo swaps in new sequence objects; keyframe previews and the timeline would point at
+// the old ones, so close them first. Returns what restoreAnimationEditing needs to reopen the
+// timeline where it was.
+export function resetAnimationEditing() {
+    const state = scrubId ? { scrubId, t: scrubCurrentT, entry: scrubSelectedTrackEntry } : null;
+    closeScrubBar();
+    activePreview.clear();
+    previewAnchors.clear();
+    expandedKeyframes.clear();
+    return state;
+}
+
+export function restoreAnimationEditing(state) {
+    if (!state || !sequencer.getSequence(state.scrubId)) return;
+    openScrubBar(state.scrubId);
+    const seq = sequencer.getSequence(state.scrubId);
+    const { entry } = state;
+    if (entry && seq.tracks?.[entry.trackKey]?.some(e => Math.abs(e.t - entry.t) < 0.001)) {
+        scrubSelectedTrackEntry = { ...entry };
+    }
+    scrubSetPlayhead(state.t);
+    renderScrubBar();
+    renderAnimationsPanel();
+}
+
 // Kept as no-ops for backwards-compat; the registry's static-committed mirrors now
 // guarantee that serialize() returns only user-committed values, so no wrapper needed.
 export let previewSerializeInProgress = false;
@@ -1952,7 +1977,7 @@ function sequenceRow(spec) {
         ? `<span class="muted">${t('animations.none')}</span>`
         : list.map(s => `<span class="trigger-mini">${eventLabel(s)}</span>`).join('');
 
-    const triggerPills = (kind, current) => triggerGridHtml(kind, current, events);
+    const triggerPills = (kind, current) => triggerGridHtml(kind, current);
 
     row.innerHTML = `
         <div class="row-head">
@@ -1981,7 +2006,7 @@ function sequenceRow(spec) {
                 </label>
                 ${spec.onInterrupt !== 'stop' ? `
                 <label>${t('animations.blendBack')}
-                    <input type="number" class="blend-input" min="0" max="5" step="0.1" value="${(spec.blendBack ?? 0.5).toFixed(1)}"> s
+                    <input type="number" class="blend-input" min="0" max="5" step="0.1" value="${(spec.blendBack ?? 0).toFixed(1)}"> s
                 </label>` : ''}
             </div>` : ''}
 
@@ -2109,15 +2134,7 @@ function sequenceRow(spec) {
         if (Number.isFinite(v) && v >= 0) sequencer.updateSequence(spec.id, { blendBack: v });
     };
 
-    row.querySelectorAll('.trigger-list input[type="checkbox"]').forEach(cb => {
-        cb.onchange = () => {
-            const kind = cb.dataset.kind;
-            const checked = Array.from(
-                row.querySelectorAll(`.trigger-list input[type="checkbox"][data-kind="${kind}"]:checked`)
-            ).map(el => el.value);
-            sequencer.updateSequence(spec.id, { [kind]: checked });
-        };
-    });
+    wireTriggerPickers(row, (kind, ids) => sequencer.updateSequence(spec.id, { [kind]: ids }));
 
     const kfList = row.querySelector('.keyframe-list');
     spec.keyframes.forEach((kf, i) => {
@@ -2139,7 +2156,7 @@ function sequenceRow(spec) {
 const ICON_CLIP = '🎞';
 
 function clipTriggerPills(kind, current, events) {
-    return triggerGridHtml(kind, current, events);
+    return triggerGridHtml(kind, current);
 }
 
 function clipRow(clip) {
@@ -2246,18 +2263,22 @@ function clipRow(clip) {
         clipManager.updateConfig(clip.name, { speed: raw });
     };
 
-    row.querySelectorAll('.trigger-list input[type="checkbox"]').forEach(cb => {
-        cb.onchange = () => {
-            const kind = cb.dataset.kind;
-            const checked = Array.from(
-                row.querySelectorAll(`.trigger-list input[type="checkbox"][data-kind="${kind}"]:checked`)
-            ).map(el => el.value);
-            clipManager.updateConfig(clip.name, { [kind]: checked });
-        };
-    });
+    wireTriggerPickers(row, (kind, ids) => clipManager.updateConfig(clip.name, { [kind]: ids }));
 
     return row;
 }
+
+function testTriggerOptions() {
+    const groupLabel = (g) => { const k = `triggerGroups.${g}`; const v = t(k); return v === k ? g : v; };
+    const character = CHARACTER_SUBJECTS.flatMap(s => CHARACTER_EVENTS.map(e => `${s}_${e}`));
+    return [
+        ...listTriggerGroups().map(g => `<optgroup label="${groupLabel(g.group)}">${g.triggers.map(d => `<option value="${d.id}">${eventLabel(d.id)}</option>`).join('')}</optgroup>`),
+        `<optgroup label="${t('triggerPicker.characters')}">${character.map(id => `<option value="${id}">${eventLabel(id)}</option>`).join('')}</optgroup>`
+    ].join('');
+}
+
+// Host-announced triggers appear in every picker as soon as they're known.
+onCatalogChange(() => renderAnimationsPanel());
 
 function renderClipsSection(pane) {
     // Scene-only; asset clips live under their asset in the Assets tab.
@@ -2317,7 +2338,7 @@ export function renderAnimationsPanel() {
     testBar.innerHTML = `
         <span class="muted">${t('animations.testTrigger')}</span>
         <select id="testTriggerSelect">
-            ${listKnownEvents().map(e => `<option value="${e}">${eventLabel(e)}</option>`).join('')}
+            ${testTriggerOptions()}
         </select>
         <button id="testTriggerBtn">▶</button>
     `;

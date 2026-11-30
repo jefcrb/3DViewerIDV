@@ -1,7 +1,7 @@
 import { state as sceneState, hideDummyModels } from '../scene/loader.js';
 import { state as characterState, loadCharacterModel, disposeCharacterData, invalidateSlot } from './loader.js';
 import { playOutro } from './transitions.js';
-import { fire } from '../animation/triggers.js';
+import { fire, registerTrigger } from '../animation/triggers.js';
 import { updateTeamColors } from '../state/teamColors.js';
 import { registry } from '../editor/registry.js';
 
@@ -63,19 +63,42 @@ async function pollCharacterData() {
     }
 }
 
+// Host-defined triggers. The host may add to its JSON:
+//   "events": [{ "id": "ban_phase_started", "label": "Ban phase started", "group": "Match", "count": 3 }]
+// Each entry is registered (so the editor offers it), and fires whenever `count` goes up. The
+// first poll only records counts, so a page opened mid-match doesn't replay earlier events.
+const hostEventCounts = new Map();
+function handleHostEvents(list) {
+    if (!Array.isArray(list)) return;
+    for (const ev of list) {
+        if (!ev || typeof ev.id !== 'string' || !/^[A-Za-z0-9_.:-]{1,64}$/.test(ev.id)) continue;
+        registerTrigger({
+            id: ev.id,
+            group: typeof ev.group === 'string' && ev.group ? ev.group : 'host',
+            label: typeof ev.label === 'string' ? ev.label : null
+        });
+        const count = Number(ev.count) || 0;
+        const prev = hostEventCounts.get(ev.id);
+        hostEventCounts.set(ev.id, count);
+        if (prev !== undefined && count > prev) fire(ev.id, { host: true, count });
+    }
+}
+
 function fireDiffEvents(jsonData) {
     const newHunterKey = characterKey(jsonData.hunter);
     if (newHunterKey !== lastHunterKey) {
         if (newHunterKey === null) {
             fire('hunter_deselected', {});
-        } else {
-            // Also on a direct swap (X -> Y), matching the survivor slots.
+        } else if (lastHunterKey === null) {
             fire('hunter_selected', { name: jsonData.hunter?.name });
+        } else {
+            fire('hunter_changed', { name: jsonData.hunter?.name });
         }
     }
     lastHunterKey = newHunterKey;
 
     let anySelected = false;
+    let anyChanged = false;
     let anyDeselected = false;
     const survivors = jsonData.survivors || [];
     for (let i = 0; i < 4; i++) {
@@ -85,14 +108,18 @@ function fireDiffEvents(jsonData) {
             if (newKey === null) {
                 fire(`survivor_${i + 1}_deselected`, { index: i });
                 anyDeselected = true;
-            } else {
+            } else if (lastSurvivorKeys[i] === null) {
                 fire(`survivor_${i + 1}_selected`, { index: i, name: survivor?.name });
                 anySelected = true;
+            } else {
+                fire(`survivor_${i + 1}_changed`, { index: i, name: survivor?.name });
+                anyChanged = true;
             }
         }
         lastSurvivorKeys[i] = newKey;
     }
     if (anySelected) fire('survivor_any_selected', {});
+    if (anyChanged) fire('survivor_any_changed', {});
     if (anyDeselected) fire('survivor_any_deselected', {});
 
     const newHunterPicking = !!jsonData.hunter?.isPicking;
@@ -124,6 +151,7 @@ export function setupCharacterAPI(scene) {
         lastJson = jsonData;
 
         if (jsonData.teams) updateTeamColors(jsonData.teams);
+        handleHostEvents(jsonData.events);
 
         // Fire triggers up-front so pickDelay only delays the model load, not the animation.
         fireDiffEvents(jsonData);

@@ -4,33 +4,60 @@ import { t } from '../i18n.js';
 
 const bus = new EventTarget();
 
-export const STANDARD_EVENTS = [
-    'scene_loaded',
-    'hunter_selected',
-    'hunter_deselected',
-    'survivor_1_selected',
-    'survivor_2_selected',
-    'survivor_3_selected',
-    'survivor_4_selected',
-    'survivor_any_selected',
-    'survivor_1_deselected',
-    'survivor_2_deselected',
-    'survivor_3_deselected',
-    'survivor_4_deselected',
-    'survivor_any_deselected',
-    'hunter_picking_started',
-    'hunter_picking_ended',
-    'survivor_1_picking_started',
-    'survivor_2_picking_started',
-    'survivor_3_picking_started',
-    'survivor_4_picking_started',
-    'survivor_any_picking_started',
-    'survivor_1_picking_ended',
-    'survivor_2_picking_ended',
-    'survivor_3_picking_ended',
-    'survivor_4_picking_ended',
-    'survivor_any_picking_ended'
-];
+// Trigger catalog. Character triggers are generated (who x what); everything else is registered
+// with a group, including triggers the host app announces at runtime (characters/api.js).
+export const CHARACTER_SUBJECTS = ['hunter', 'survivor_1', 'survivor_2', 'survivor_3', 'survivor_4', 'survivor_any'];
+// selected = empty slot -> character, changed = character -> other character.
+export const CHARACTER_EVENTS = ['selected', 'changed', 'deselected', 'picking_started', 'picking_ended'];
+const CHARACTER_IDS = new Set(CHARACTER_SUBJECTS.flatMap(s => CHARACTER_EVENTS.map(e => `${s}_${e}`)));
+
+const catalog = new Map(); // id -> { id, group, label }
+
+export function isCharacterTrigger(id) {
+    return CHARACTER_IDS.has(id);
+}
+
+// Returns true when the trigger is new (so the editor can re-render its pickers).
+export function registerTrigger({ id, group = 'host', label = null }) {
+    if (!id || isCharacterTrigger(id)) return false;
+    const existing = catalog.get(id);
+    if (existing && existing.group === group && existing.label === label) return false;
+    catalog.set(id, { id, group, label });
+    if (!existing) bus.dispatchEvent(new CustomEvent('__catalog', { detail: { id } }));
+    return !existing;
+}
+
+registerTrigger({ id: 'scene_loaded', group: 'scene' });
+
+// Kept for older callers: every built-in trigger id.
+export const STANDARD_EVENTS = ['scene_loaded', ...CHARACTER_IDS];
+
+// Non-character triggers by group. Ids used by sequences/clips but unknown to the catalog (e.g.
+// saved before the host stopped sending them) are listed under 'custom' so they stay editable.
+export function listTriggerGroups(extraIds = []) {
+    const groups = new Map();
+    const add = (def) => {
+        if (!groups.has(def.group)) groups.set(def.group, []);
+        groups.get(def.group).push(def);
+    };
+    for (const def of catalog.values()) add(def);
+    for (const id of new Set([...extraIds, ...usedTriggerIds()])) {
+        if (!isCharacterTrigger(id) && !catalog.has(id)) add({ id, group: 'custom', label: null });
+    }
+    return [...groups.entries()].map(([group, triggers]) => ({ group, triggers }));
+}
+
+function usedTriggerIds() {
+    const ids = [];
+    for (const seq of sequencer.listSequences()) ids.push(...(seq.triggers || []), ...(seq.stopTriggers || []));
+    for (const clip of clipManager.listClips()) ids.push(...(clip.config.triggers || []), ...(clip.config.stopTriggers || []));
+    return ids;
+}
+
+export function onCatalogChange(handler) {
+    bus.addEventListener('__catalog', handler);
+    return () => bus.removeEventListener('__catalog', handler);
+}
 
 let firingAllowed = true;
 
@@ -52,24 +79,13 @@ export function isFiringAllowed() {
 export function eventLabel(id) {
     const key = `triggers.${id}`;
     const val = t(key);
-    return val === key ? id : val;
+    if (val !== key) return val;
+    return catalog.get(id)?.label || id;
 }
 
 export function listKnownEvents() {
-    const userEvents = new Set();
-    for (const seq of sequencer.listSequences()) {
-        const both = [...(seq.triggers || []), ...(seq.stopTriggers || [])];
-        for (const e of both) {
-            if (!STANDARD_EVENTS.includes(e)) userEvents.add(e);
-        }
-    }
-    for (const clip of clipManager.listClips()) {
-        const both = [...(clip.config.triggers || []), ...(clip.config.stopTriggers || [])];
-        for (const e of both) {
-            if (!STANDARD_EVENTS.includes(e)) userEvents.add(e);
-        }
-    }
-    return [...STANDARD_EVENTS, ...userEvents];
+    return [...STANDARD_EVENTS.filter(id => id !== 'scene_loaded'),
+        ...listTriggerGroups().flatMap(g => g.triggers.map(d => d.id))];
 }
 
 // opts.force plays matching animations even in editor mode (used by the "Test trigger" control).

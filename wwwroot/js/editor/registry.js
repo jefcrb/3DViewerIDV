@@ -1117,6 +1117,31 @@ class Registry extends EventTarget {
         };
     }
 
+    // Applies a serialized state in place (undo/redo): objects that still exist are updated, not
+    // recreated, so assets aren't re-downloaded and selections/helpers stay attached.
+    restore(data) {
+        if (!data) return;
+        if (data.world) {
+            this.world = { ...WORLD_DEFAULTS, ...data.world };
+            this.staticWorld = { ...this.world };
+            this._applyWorldSpec();
+            this.emit('world:update', { spec: { ...this.world } });
+        }
+        const sync = (current, specs, add, update, remove) => {
+            const list = Array.isArray(specs) ? specs : [];
+            const keep = new Set(list.map(s => s.id));
+            for (const id of Array.from(current.keys())) if (!keep.has(id)) remove(id);
+            for (const spec of list) {
+                if (current.has(spec.id)) update(spec.id, JSON.parse(JSON.stringify(spec)));
+                else add(spec);
+            }
+        };
+        sync(this.lights, data.lights, s => this.addLight(s), (id, s) => this.updateLight(id, s), id => this.removeLight(id));
+        sync(this.slots, data.slots, s => this.addSlot(s), (id, s) => this.updateSlot(id, s), id => this.removeSlot(id));
+        sync(this.assets, data.assets, s => this.addAsset(s), (id, s) => this.updateAsset(id, s), id => this.removeAsset(id));
+        if (data.liveCamera) this.updateLiveCamera({ ...data.liveCamera });
+    }
+
     hydrate(data) {
         if (!data) return;
         for (const id of Array.from(this.lights.keys())) this.removeLight(id);

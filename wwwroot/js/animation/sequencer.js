@@ -475,7 +475,7 @@ function legacyKeyframesToTracks(keyframes, targets) {
 // -------- Sequencer --------
 
 // Seconds a resumed loop takes to ease from where the interrupting one-shot left the object.
-const DEFAULT_BLEND_BACK = 0.5;
+const DEFAULT_BLEND_BACK = 0;
 
 class Sequencer extends EventTarget {
     constructor() {

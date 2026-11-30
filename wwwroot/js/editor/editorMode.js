@@ -4,7 +4,7 @@ import { registry } from './registry.js';
 import { renderLightsPanel } from './lightsPanel.js';
 import { renderSlotsPanel } from './slotsPanel.js';
 import { renderCameraPanel } from './cameraPanel.js';
-import { renderAnimationsPanel, serializeCleanRegistry, isPreviewSerializeInProgress, consumeGizmoEdit } from './animationsPanel.js';
+import { renderAnimationsPanel, serializeCleanRegistry, isPreviewSerializeInProgress, consumeGizmoEdit, resetAnimationEditing, restoreAnimationEditing } from './animationsPanel.js';
 import { renderWorldPanel } from './worldPanel.js';
 import { renderAssetsPanel } from './assetsPanel.js';
 import { saveSettings, getLastLoaded } from '../storage/settingsStorage.js';
@@ -17,6 +17,7 @@ import { PLUGIN_VERSION } from '../config.js';
 import { effectiveColor } from './colorBinding.js';
 import { replayLiveTriggers } from '../characters/api.js';
 import { applyRegistrySlotsToCharacterPositions } from '../scene/loader.js';
+import { resetHistory, recordState, rebaseState, stepBack, stepForward, canUndo, canRedo, onHistoryChange } from './history.js';
 
 let mode = 'live';
 let editorCamera = null;
@@ -400,7 +401,73 @@ function syncPanelInputs(detail) {
     }
 }
 
+// ---------- Undo / redo ----------
+
+const HISTORY_DELAY = 350; // edits settling within this window (slider drags, gizmo drags) = one step
+let historyTimer = null;
+let historyHasUserEdit = false;
+let restoringHistory = false;
+
+function scheduleHistory(userEdit = true) {
+    if (restoringHistory) return;
+    if (userEdit) historyHasUserEdit = true;
+    clearTimeout(historyTimer);
+    historyTimer = setTimeout(flushHistory, HISTORY_DELAY);
+}
+
+function flushHistory() {
+    if (historyTimer === null) return;
+    clearTimeout(historyTimer);
+    historyTimer = null;
+    const json = JSON.stringify(serializeEditorState());
+    if (historyHasUserEdit) recordState(json);
+    else rebaseState(json);
+    historyHasUserEdit = false;
+}
+
+function applyHistoryState(json) {
+    if (!json) return;
+    const data = JSON.parse(json);
+    restoringHistory = true;
+    let animEditing = null;
+    try {
+        detachGizmo();
+        animEditing = resetAnimationEditing();
+        registry.restore(data);
+        sequencer.hydrate(Array.isArray(data.sequences) ? data.sequences : []);
+        clipManager.hydrate(data.clips || {});
+    } finally {
+        restoringHistory = false;
+    }
+    renderLightsPanel();
+    renderSlotsPanel();
+    renderCameraPanel();
+    renderWorldPanel();
+    renderAssetsPanel();
+    renderAnimationsPanel();
+    restoreAnimationEditing(animEditing);
+    scheduleAutoSave();
+}
+
+function undo() {
+    flushHistory(); // an edit still settling becomes its own step first
+    applyHistoryState(stepBack());
+}
+
+function redo() {
+    flushHistory();
+    applyHistoryState(stepForward());
+}
+
+function updateHistoryButtons() {
+    const u = document.getElementById('undoBtn');
+    const r = document.getElementById('redoBtn');
+    if (u) u.disabled = !canUndo();
+    if (r) r.disabled = !canRedo();
+}
+
 function scheduleAutoSave() {
+    setSaveStatus('pending');
     clearTimeout(autoSaveTimer);
     autoSaveTimer = setTimeout(() => {
         saveEditorState({ silent: true });
@@ -417,9 +484,11 @@ function buildHeader(panel) {
             <button id="gizmoRotate" class="gizmo-btn" title="${t('header.rotateTitle')}">↻</button>
             <button id="gizmoScale" class="gizmo-btn" title="${t('header.scaleTitle')}">⤢</button>
             <button id="gizmoDetach" class="gizmo-btn" title="${t('header.deselectTitle')}">×</button>
-            <button id="saveAllBtn" title="${t('header.saveTitle')}">${t('header.save')}</button>
+            <span class="header-sep"></span>
+            <button id="undoBtn" class="gizmo-btn" title="${t('header.undoTitle')}" disabled>↶</button>
+            <button id="redoBtn" class="gizmo-btn" title="${t('header.redoTitle')}" disabled>↷</button>
+            <button id="saveAllBtn" data-state="saved" title="${t('header.status.saved')}"><svg class="save-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M2 1h9.6L15 4.4V14a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1zm2 1.5V6h7V2.5H4zM8 9a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg><span class="save-badge"></span></button>
         </div>
-        <span id="saveStatus" data-state="saved"></span>
     `;
     panel.appendChild(header);
 
@@ -428,6 +497,8 @@ function buildHeader(panel) {
     header.querySelector('#gizmoScale').onclick = () => setGizmoMode('scale');
     header.querySelector('#gizmoDetach').onclick = () => detachGizmo();
     header.querySelector('#saveAllBtn').onclick = () => saveEditorState({ force: true });
+    header.querySelector('#undoBtn').onclick = () => undo();
+    header.querySelector('#redoBtn').onclick = () => redo();
 }
 
 function wireTopActions() {
@@ -483,17 +554,22 @@ function serializeEditorState() {
     };
 }
 
+// Save icon states: saved, pending (edit not written yet), saving, error. Autosave stays on;
+// the asterisk only shows while a change is on its way to disk.
 function setSaveStatus(state) {
-    const el = document.getElementById('saveStatus');
+    const el = document.getElementById('saveAllBtn');
     if (!el) return;
     el.dataset.state = state;
-    el.textContent = t(`header.status.${state}`);
+    el.title = `${t(`header.status.${state}`)} (Ctrl+S)`;
 }
 
 async function saveEditorState(opts = {}) {
     const editor = serializeEditorState();
     const json = JSON.stringify(editor);
-    if (!opts.force && json === lastSavedJson) return;
+    if (!opts.force && json === lastSavedJson) {
+        setSaveStatus('saved');
+        return;
+    }
     setSaveStatus('saving');
     const ok = await saveSettings({ editor });
     if (ok) lastSavedJson = json;
@@ -569,6 +645,8 @@ export async function initEditor({ scene: sceneRef, editorCamera: ec, liveCamera
         // Skip during a preview-restore/reapply pass — the mutations there aren't user edits.
         if (!isPreviewSerializeInProgress()) scheduleAutoSave();
         const type = e.detail?.type;
+        // An asset finishing its download isn't an edit; anything else is.
+        scheduleHistory(type !== 'assets:loaded');
         if (type === 'lights:update' || type === 'slots:update' || type === 'liveCamera:update' || type === 'assets:update') {
             syncPanelInputs(e.detail);
         }
@@ -588,18 +666,30 @@ export async function initEditor({ scene: sceneRef, editorCamera: ec, liveCamera
             renderAnimationsPanel();
         }
     };
-    sequencer.addEventListener('seq:add', () => { renderAnimationsPanel(); scheduleAutoSave(); });
-    sequencer.addEventListener('seq:remove', () => { renderAnimationsPanel(); scheduleAutoSave(); });
-    sequencer.addEventListener('seq:update', () => { rerenderIfSafe(); scheduleAutoSave(); });
+    sequencer.addEventListener('seq:add', () => { renderAnimationsPanel(); scheduleAutoSave(); scheduleHistory(); });
+    sequencer.addEventListener('seq:remove', () => { renderAnimationsPanel(); scheduleAutoSave(); scheduleHistory(); });
+    sequencer.addEventListener('seq:update', () => { rerenderIfSafe(); scheduleAutoSave(); scheduleHistory(); });
     sequencer.addEventListener('seq:play', () => rerenderIfSafe());
     sequencer.addEventListener('seq:stop', () => rerenderIfSafe());
 
-    clipManager.addEventListener('clip:update', () => { rerenderIfSafe(); scheduleAutoSave(); });
+    clipManager.addEventListener('clip:update', () => { rerenderIfSafe(); scheduleAutoSave(); scheduleHistory(); });
+    // Clips registering after an asset loads change the snapshot without being an edit.
+    clipManager.addEventListener('source:add', () => scheduleHistory(false));
+    clipManager.addEventListener('source:remove', () => scheduleHistory(false));
     clipManager.addEventListener('clip:play', () => rerenderIfSafe());
     clipManager.addEventListener('clip:stop', () => rerenderIfSafe());
 
     window.addEventListener('keydown', (e) => {
         if (mode !== 'editor') return;
+        const ctrl = e.ctrlKey || e.metaKey;
+        if (ctrl) {
+            // Text fields keep the browser's own undo; everything else is scene undo.
+            const typing = e.target.matches?.('input[type="text"], input:not([type]), textarea, [contenteditable="true"]');
+            const key = e.key.toLowerCase();
+            if (key === 's') { e.preventDefault(); saveEditorState({ force: true }); return; }
+            if (!typing && key === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
+            if (!typing && (key === 'y' || (key === 'z' && e.shiftKey))) { e.preventDefault(); redo(); return; }
+        }
         if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
         if (e.key === 'w') setGizmoMode('translate');
         if (e.key === 'e') setGizmoMode('rotate');
@@ -614,4 +704,6 @@ export async function initEditor({ scene: sceneRef, editorCamera: ec, liveCamera
     const loaded = getLastLoaded()?.editor;
     lastSavedJson = JSON.stringify(loaded ?? serializeEditorState());
     setSaveStatus('saved');
+    onHistoryChange(updateHistoryButtons);
+    resetHistory(JSON.stringify(serializeEditorState()));
 }

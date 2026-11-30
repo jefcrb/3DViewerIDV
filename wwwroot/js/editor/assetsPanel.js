@@ -4,7 +4,7 @@ import { t } from '../i18n.js';
 import { SCENE_ID } from '../config.js';
 import { clipManager } from '../animation/clips.js';
 import { listKnownEvents, eventLabel, playClip, stopClip } from '../animation/triggers.js';
-import { triggerGridHtml } from './triggerGrid.js';
+import { triggerGridHtml, wireTriggerPickers } from './triggerGrid.js';
 
 const RAD2DEG = 180 / Math.PI;
 const DEG2RAD = Math.PI / 180;
@@ -13,7 +13,7 @@ const expandedAssets = new Set();
 const expandedAssetClips = new Set();
 
 function triggerPills(kind, current, events) {
-    return triggerGridHtml(kind, current, events);
+    return triggerGridHtml(kind, current);
 }
 
 function clipBlock(clip) {
@@ -90,15 +90,7 @@ function wireClipBlock(root, clip) {
         if (Number.isNaN(raw) || raw <= 0) return;
         clipManager.updateConfig(clip.name, { speed: raw });
     };
-    root.querySelectorAll('.trigger-list input[type="checkbox"]').forEach(cb => {
-        cb.onchange = () => {
-            const kind = cb.dataset.kind;
-            const checked = Array.from(
-                root.querySelectorAll(`.trigger-list input[type="checkbox"][data-kind="${kind}"]:checked`)
-            ).map(el => el.value);
-            clipManager.updateConfig(clip.name, { [kind]: checked });
-        };
-    });
+    wireTriggerPickers(root, (kind, ids) => clipManager.updateConfig(clip.name, { [kind]: ids }));
 }
 
 function assetRow(spec) {
@@ -189,6 +181,8 @@ function assetRow(spec) {
         }
     };
     row.querySelector('.remove-btn').onclick = async () => {
+        // The .glb is deleted from the server, which undo can't bring back.
+        if (!confirm(t('assets.confirmRemove').replace('{name}', spec.name))) return;
         // Only delete the server-side file when no other asset references it.
         const shared = registry.listAssets().some(a => a.id !== spec.id && a.filename === spec.filename);
         if (!shared) {

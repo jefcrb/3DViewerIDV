@@ -422,10 +422,22 @@ body select option {
     color: white;
 }
 .editor-actions #saveAllBtn:hover { background: #6750d4; }
-.editor-header { flex-wrap: wrap; row-gap: 0; }
-#saveStatus { flex-basis: 100%; text-align: right; font-size: 10px; color: #7a7a7a; min-height: 12px; }
-#saveStatus[data-state="saving"] { color: #b3b3b3; }
-#saveStatus[data-state="error"] { color: #ff6b6b; font-weight: 600; }
+/* Save icon: autosave state at a glance (asterisk = change not on disk yet, red = failed) */
+.editor-actions #saveAllBtn { position: relative; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; }
+.editor-actions #saveAllBtn .save-icon { display: block; }
+#saveAllBtn .save-badge {
+    position: absolute; top: -5px; right: -5px; min-width: 12px; height: 12px; border-radius: 6px;
+    font-size: 11px; line-height: 14px; font-weight: 700; text-align: center; display: none;
+}
+#saveAllBtn[data-state="pending"] .save-badge,
+#saveAllBtn[data-state="saving"] .save-badge { display: block; color: #ffd166; }
+#saveAllBtn[data-state="pending"] .save-badge::before,
+#saveAllBtn[data-state="saving"] .save-badge::before { content: '*'; }
+#saveAllBtn[data-state="error"] { background: #c0392b; }
+#saveAllBtn[data-state="error"] .save-badge { display: block; background: #ff6b6b; color: #fff; }
+#saveAllBtn[data-state="error"] .save-badge::before { content: '!'; }
+.editor-actions .header-sep { width: 1px; align-self: stretch; background: #3c3c3c; margin: 2px 2px; }
+.editor-actions .gizmo-btn:disabled { opacity: 0.35; cursor: default; }
 
 .editor-tabs {
     display: flex;
@@ -1591,7 +1603,7 @@ select.color-binding-select {
 .trigger-list { flex-direction: column; align-items: flex-start; }
 .trigger-grid {
     display: grid;
-    grid-template-columns: auto repeat(4, 1fr);
+    grid-template-columns: auto repeat(var(--tg-cols, 5), 1fr);
     align-items: center;
     gap: 1px 2px;
     width: 100%;
@@ -2060,3 +2072,15 @@ body.scrub-open #feedbackTab { display: none !important; }
 details.stop-triggers > summary { cursor: pointer; color: #b3b3b3; font-size: 11px; margin: 2px 0; }
 
 .shadow-limit-note { border-color: #8a6d1f; background: #2a2414; }
+
+/* Non-character triggers: removable chips + grouped "Add trigger" dropdown */
+.trigger-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; width: 100%; }
+.trigger-chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    background: #7b61ff; border: 1px solid #6750d4; color: white;
+    border-radius: 12px; padding: 1px 4px 1px 8px; font-size: 10px; cursor: pointer; user-select: none;
+}
+.row-body .trigger-chip, .asset-clip-body .trigger-chip { color: #fff; flex-direction: row; }
+.trigger-chip .chip-x { opacity: 0.75; padding: 0 3px; }
+.trigger-chip:hover .chip-x { opacity: 1; }
+.trigger-add { font-size: 10px; max-width: 100%; }
