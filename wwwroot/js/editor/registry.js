@@ -87,6 +87,14 @@ const WORLD_DEFAULTS = {
     // New scenes get studio reflections so metallic materials don't render black.
     environment: 'Studio',
     environmentIntensity: 0.4,
+    // Distance fog (glTF can't carry Blender volumes/haze). 'Linear' = three.Fog (near/far),
+    // 'Exponential' = three.FogExp2 (density). Off by default so existing scenes are unchanged.
+    fogEnabled: false,
+    fogType: 'Linear',
+    fogColor: '#b9b4c4',
+    fogNear: 20,
+    fogFar: 150,
+    fogDensity: 0.01,
     fileLightsEnabled: false,
     fileLightsIntensity: 1.0,
     // Ordered post-processing filter stack; each: { type, enabled, ...params }.
@@ -785,6 +793,7 @@ class Registry extends EventTarget {
             }
         }
         this._applyEnvironment();
+        this._applyFog();
         this._applyFileLights();
         for (const entry of this.lights.values()) {
             if (entry.threeObject.castShadow) {
@@ -924,6 +933,27 @@ class Registry extends EventTarget {
         for (const l of this.listFileLights()) {
             l.visible = on;
             l.intensity = l.userData.fileLight.rawIntensity * scale;
+        }
+    }
+
+    _applyFog() {
+        if (!this.scene) return;
+        const w = this.world;
+        if (!w.fogEnabled) {
+            this.scene.fog = null;
+            return;
+        }
+        const color = hexToInt(w.fogColor);
+        if (w.fogType === 'Exponential') {
+            // Reuse the fog object while its type stays the same: swapping it recompiles shaders.
+            if (!this.scene.fog?.isFogExp2) this.scene.fog = new THREE.FogExp2(color, w.fogDensity);
+            this.scene.fog.color.setHex(color);
+            this.scene.fog.density = w.fogDensity;
+        } else {
+            if (!this.scene.fog?.isFog) this.scene.fog = new THREE.Fog(color, w.fogNear, w.fogFar);
+            this.scene.fog.color.setHex(color);
+            this.scene.fog.near = w.fogNear;
+            this.scene.fog.far = Math.max(w.fogFar, w.fogNear + 0.1);
         }
     }
 

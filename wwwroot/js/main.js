@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { DEV, DEV_DATA, SCENE_DISPLAY_NAME } from './config.js';
+import { DEV, SCENE_DISPLAY_NAME } from './config.js';
 
 // Tab title = scene name only, so multi-scene work is easy to navigate.
 document.title = SCENE_DISPLAY_NAME;
@@ -27,7 +27,7 @@ import {
 } from './scene/loader.js';
 import { loadCustomScales, state as characterState } from './characters/loader.js';
 import { setTransitionConfig } from './characters/transitions.js';
-import { setupCharacterAPI, fireSceneLoaded } from './characters/api.js';
+import { setupCharacterAPI, fireSceneLoaded, refreshEditorPicks } from './characters/api.js';
 import { loadSettings } from './storage/settingsStorage.js';
 import { registry } from './editor/registry.js';
 import { sequencer } from './animation/sequencer.js';
@@ -214,9 +214,7 @@ function animate(currentTime) {
 
         if (DEV) {
             console.log('DEV MODE: Enabled');
-            setTimeout(() => {
-                if (window.loadCharactersJson) window.loadCharactersJson(DEV_DATA);
-            }, 500);
+            setTimeout(() => refreshEditorPicks(), 500);
         }
     } catch (error) {
         console.error('Fatal initialization error:', error);

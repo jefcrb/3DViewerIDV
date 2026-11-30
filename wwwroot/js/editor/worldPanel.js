@@ -4,6 +4,7 @@ import { t } from '../i18n.js';
 import { bindingSelectHtml, effectiveColor } from './colorBinding.js';
 import { onTeamColorsChange } from '../state/teamColors.js';
 import { FILTER_TYPES } from '../scene/postFx.js';
+import { getEditorPreview, setEditorPreview } from '../state/editorPreview.js';
 
 let teamColorsSubscribed = false;
 
@@ -122,7 +123,15 @@ export function renderWorldPanel() {
     const hasImage = !!w.skyboxImage;
     const transparent = !!w.transparentBackground;
     const disAttr = transparent ? 'disabled' : '';
+    const preview = getEditorPreview();
     pane.innerHTML = `
+        <div class="editor-row">
+            <div class="row-head"><strong>${t('world.editorPreview')}</strong></div>
+            <div class="row-body">
+                <label><input type="checkbox" id="previewDefaultChars" ${preview.showDefaultCharacters ? 'checked' : ''}> ${t('world.showDefaultCharacters')}</label>
+                <label><input type="checkbox" id="previewHostPicks" ${preview.receiveHostPicks ? 'checked' : ''}> ${t('world.receiveHostPicks')}</label>
+            </div>
+        </div>
         <div class="editor-row">
             <div class="row-head"><strong>${t('world.skybox')}</strong></div>
             <div class="row-body">
@@ -153,7 +162,7 @@ export function renderWorldPanel() {
                             </select>
                         </label>
                     ` : ''}
-                    <div class="hint">${transparent ? t('world.transparentHint') : t('world.imageOverridesColor')}</div>
+                    ${transparent ? '' : `<div class="hint">${t('world.skyboxRatioHint')}</div>`}
                 </div>
             </div>
         </div>
@@ -227,7 +236,33 @@ export function renderWorldPanel() {
                     <input type="range" id="worldEnvIntensity" min="0" max="3" step="0.01" value="${w.environmentIntensity}">
                     <span id="worldEnvIntensityValue">${w.environmentIntensity.toFixed(2)}</span>
                 </label>
-                <div class="hint">${t('world.envHint')}</div>
+            </div>
+        </div>
+        <div class="editor-row">
+            <div class="row-head"><strong>${t('world.fog')}</strong></div>
+            <div class="row-body">
+                <label><input type="checkbox" id="worldFogEnabled" ${w.fogEnabled ? 'checked' : ''}> ${t('world.fogEnabled')}</label>
+                ${w.fogEnabled ? `
+                <label>${t('world.fogType')}
+                    <select id="worldFogType">
+                        <option value="Linear" ${w.fogType !== 'Exponential' ? 'selected' : ''}>${t('world.fogLinear')}</option>
+                        <option value="Exponential" ${w.fogType === 'Exponential' ? 'selected' : ''}>${t('world.fogExponential')}</option>
+                    </select>
+                </label>
+                <label>${t('world.fogColor')} <input type="color" id="worldFogColor" value="${w.fogColor}"></label>
+                ${w.fogType === 'Exponential' ? `
+                <label class="slider-row">${t('world.fogDensity')}
+                    <input type="range" id="worldFogDensity" min="0" max="0.1" step="0.001" value="${w.fogDensity}">
+                    <span id="worldFogDensityValue">${w.fogDensity.toFixed(3)}</span>
+                </label>` : `
+                <label class="slider-row">${t('world.fogNear')}
+                    <input type="range" id="worldFogNear" min="0" max="300" step="1" value="${w.fogNear}">
+                    <span id="worldFogNearValue">${w.fogNear.toFixed(0)}</span>
+                </label>
+                <label class="slider-row">${t('world.fogFar')}
+                    <input type="range" id="worldFogFar" min="1" max="1000" step="1" value="${w.fogFar}">
+                    <span id="worldFogFarValue">${w.fogFar.toFixed(0)}</span>
+                </label>`}` : ''}
             </div>
         </div>
         <div class="editor-row">
@@ -271,6 +306,9 @@ export function renderWorldPanel() {
         registry.updateWorld({ transparentBackground: e.target.checked });
         renderWorldPanel();
     };
+    pane.querySelector('#previewDefaultChars').onchange = (e) => setEditorPreview({ showDefaultCharacters: e.target.checked });
+    pane.querySelector('#previewHostPicks').onchange = (e) => setEditorPreview({ receiveHostPicks: e.target.checked });
+
     pane.querySelector('#worldBgColor').oninput = (e) => {
         registry.updateWorld({ backgroundColor: e.target.value });
     };
@@ -369,6 +407,27 @@ export function renderWorldPanel() {
         envIntLabel.textContent = parseFloat(envIntInput.value).toFixed(2);
         registry.updateWorld({ environmentIntensity: parseFloat(envIntInput.value) });
     };
+
+    pane.querySelector('#worldFogEnabled').onchange = (e) => {
+        registry.updateWorld({ fogEnabled: e.target.checked });
+        renderWorldPanel();
+    };
+    const fogType = pane.querySelector('#worldFogType');
+    if (fogType) fogType.onchange = (e) => {
+        registry.updateWorld({ fogType: e.target.value });
+        renderWorldPanel();
+    };
+    const fogColor = pane.querySelector('#worldFogColor');
+    if (fogColor) fogColor.oninput = (e) => registry.updateWorld({ fogColor: e.target.value });
+    for (const [id, key, digits] of [['worldFogNear', 'fogNear', 0], ['worldFogFar', 'fogFar', 0], ['worldFogDensity', 'fogDensity', 3]]) {
+        const input = pane.querySelector(`#${id}`);
+        if (!input) continue;
+        input.oninput = () => {
+            const v = parseFloat(input.value);
+            pane.querySelector(`#${id}Value`).textContent = v.toFixed(digits);
+            registry.updateWorld({ [key]: v });
+        };
+    }
 
     pane.querySelector('#worldCharFadeEnabled').onchange = (e) => {
         registry.updateWorld({ characterFadeEnabled: e.target.checked });

@@ -4,6 +4,8 @@ import { playOutro } from './transitions.js';
 import { fire, registerTrigger } from '../animation/triggers.js';
 import { updateTeamColors } from '../state/teamColors.js';
 import { registry } from '../editor/registry.js';
+import { DEV, DEV_DATA } from '../config.js';
+import { getEditorPreview, onEditorPreviewChange } from '../state/editorPreview.js';
 
 const isWebContext = window.location.protocol.startsWith('http');
 let lastFetchedData = null;
@@ -47,6 +49,34 @@ function characterKey(c) {
     return (c.modelPath || '') + (c.modelFile || '');
 }
 
+// ---------- Dev page preview (World tab > Editor preview) ----------
+
+let lastHostData = null;
+const EMPTY_SLOT = { name: '', hasModel: false };
+
+// Per slot: the neo-bpsys pick when receiving picks and one is set, otherwise the sample
+// character when enabled, otherwise empty.
+function editorPicks() {
+    const prefs = getEditorPreview();
+    const host = prefs.receiveHostPicks ? lastHostData : null;
+    const pick = (hostSlot, sample) => {
+        if (hostSlot && hostSlot.hasModel) return hostSlot;
+        const fallback = prefs.showDefaultCharacters ? sample : EMPTY_SLOT;
+        return { ...fallback, isPicking: !!hostSlot?.isPicking };
+    };
+    const out = {
+        hunter: pick(host?.hunter, DEV_DATA.hunter),
+        survivors: [0, 1, 2, 3].map(i => pick(host?.survivors?.[i], DEV_DATA.survivors[i]))
+    };
+    if (host?.teams) out.teams = host.teams;
+    if (host?.events) out.events = host.events;
+    return out;
+}
+
+export function refreshEditorPicks() {
+    if (DEV && window.loadCharactersJson) window.loadCharactersJson(editorPicks());
+}
+
 async function pollCharacterData() {
     if (!isWebContext) return;
 
@@ -56,7 +86,10 @@ async function pollCharacterData() {
         const dataStr = JSON.stringify(data);
         if (dataStr !== lastFetchedData) {
             lastFetchedData = dataStr;
-            window.loadCharactersJson(data);
+            lastHostData = data;
+            // The live page always shows exactly what neo-bpsys picked.
+            if (DEV) refreshEditorPicks();
+            else window.loadCharactersJson(data);
         }
     } catch (error) {
         console.error('Failed to fetch character data:', error);
@@ -238,6 +271,7 @@ export function setupCharacterAPI(scene) {
     };
 
     window.loadHunterFromJson = window.loadCharactersJson;
+    if (DEV) onEditorPreviewChange(() => refreshEditorPicks());
 
     if (isWebContext) {
         console.log('[Init] Starting polling (every 1 second)');
