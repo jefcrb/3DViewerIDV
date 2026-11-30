@@ -252,6 +252,14 @@ export function renderLightsPanel() {
     if (!pane) return;
     pane.innerHTML = '';
 
+    if (registry.shadowLimited.size > 0) {
+        const note = document.createElement('div');
+        note.className = 'editor-note shadow-limit-note';
+        const names = [...registry.shadowLimited].map(id => registry.getLight(id)?.spec.name).filter(Boolean);
+        note.innerHTML = `<p><strong>⚠ ${t('lights.shadowLimitTitle')}</strong> ${t('lights.shadowLimitBody').replace('{names}', names.join(', '))}</p>`;
+        pane.appendChild(note);
+    }
+
     const list = document.createElement('div');
     list.className = 'editor-list';
     const fileLights = registry.listFileLights();
@@ -276,3 +284,5 @@ export function renderLightsPanel() {
         }
     };
 }
+
+registry.addEventListener('lights:shadowLimit', () => renderLightsPanel());

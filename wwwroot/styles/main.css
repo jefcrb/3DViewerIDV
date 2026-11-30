@@ -2058,3 +2058,5 @@ body.scrub-open #feedbackTab { display: none !important; }
 .interrupt-row label { display: flex; align-items: center; gap: 4px; }
 .interrupt-row .blend-input { width: 48px; }
 details.stop-triggers > summary { cursor: pointer; color: #b3b3b3; font-size: 11px; margin: 2px 0; }
+
+.shadow-limit-note { border-color: #8a6d1f; background: #2a2414; }

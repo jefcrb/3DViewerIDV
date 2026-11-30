@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createGLTFLoader } from '../scene/gltfLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { DEV, SCENE_ID } from '../config.js';
 import { getTeamColor, onTeamColorsChange } from '../state/teamColors.js';
@@ -29,7 +29,6 @@ const SHADOW_DEFAULTS = {
 export const SHADOW_MAP_TYPES = {
     Basic: 0,
     PCF: 1,
-    PCFSoft: 2,
     VSM: 3
 };
 
@@ -75,7 +74,7 @@ const WORLD_DEFAULTS = {
     // canvas renders transparent (for OBS browser sources).
     transparentBackground: false,
     shadowsEnabled: true,
-    shadowMapType: 'PCFSoft',
+    shadowMapType: 'PCF',
     shadowMapSize: SHADOW_DEFAULTS.mapSize,
     shadowBias: SHADOW_DEFAULTS.bias,
     shadowNormalBias: SHADOW_DEFAULTS.normalBias,
@@ -205,6 +204,8 @@ class Registry extends EventTarget {
         this.slots = new Map();
         this.assets = new Map();
         this.fileLights = [];
+        // Lights whose shadow was switched off because the GPU ran out of texture units.
+        this.shadowLimited = new Set();
         this.liveCamera = {
             position: [8, 6, 8],
             rotation: [0, 0, 0],
@@ -245,6 +246,7 @@ class Registry extends EventTarget {
         this.scene = scene;
         this.liveCameraRef = liveCamera;
         this.rendererRef = renderer;
+        if (renderer?.debug) renderer.debug.onShaderError = (gl, program, vs, fs) => this._onShaderError(gl, program, vs, fs);
         this.liveCamera.position = vecToArr(liveCamera.position);
         this.liveCamera.rotation = [liveCamera.rotation.x, liveCamera.rotation.y, liveCamera.rotation.z];
         this.liveCamera.fov = liveCamera.fov;
@@ -446,7 +448,7 @@ class Registry extends EventTarget {
                 light.target.position.set(...spec.target);
                 break;
         }
-        if (spec.castShadow && (light.isDirectionalLight || light.isPointLight || light.isSpotLight)) {
+        if (spec.castShadow && !this.shadowLimited.has(spec.id) && (light.isDirectionalLight || light.isPointLight || light.isSpotLight)) {
             light.castShadow = true;
             configureShadow(light, spec.extras, this.world);
         }
@@ -475,8 +477,9 @@ class Registry extends EventTarget {
             if (spec.extras.angle != null) light.angle = spec.extras.angle;
             if (spec.extras.penumbra != null) light.penumbra = spec.extras.penumbra;
         }
-        if (spec.castShadow !== light.castShadow) {
-            light.castShadow = !!spec.castShadow;
+        const wantShadow = !!spec.castShadow && !this.shadowLimited.has(spec.id);
+        if (wantShadow !== light.castShadow) {
+            light.castShadow = wantShadow;
             if (light.castShadow) configureShadow(light, spec.extras, this.world);
         }
     }
@@ -864,6 +867,36 @@ class Registry extends EventTarget {
         }
     }
 
+    // ---------- Shadow budget ----------
+
+    // Every shadow-casting light costs the shaders one texture unit; WebGL allows ~16 per shader
+    // and textured PBR materials already use 6-7. Past that, objects silently stop rendering.
+    // When that exact error shows up, drop one shadow (scene-file lights first, then the most
+    // recently added light) and let three.js recompile; repeats until shaders fit.
+    _onShaderError(gl, program, vs, fs) {
+        const log = `${gl.getProgramInfoLog(program) || ''}\n${gl.getShaderInfoLog(fs) || ''}`;
+        if (/texture image units/i.test(log) && this._dropOneShadow()) return;
+        console.error('THREE.WebGLProgram: shader error', log, gl.getShaderInfoLog(vs) || '');
+    }
+
+    _dropOneShadow() {
+        const fileLight = this.listFileLights().find(l => l.visible && l.castShadow);
+        if (fileLight) {
+            fileLight.castShadow = false;
+            console.warn(`Shadow disabled on scene-file light "${fileLight.name}": GPU texture limit reached`);
+            this.emit('lights:shadowLimit', { id: null });
+            return true;
+        }
+        const entries = [...this.lights.values()].reverse();
+        const entry = entries.find(e => e.threeObject.castShadow);
+        if (!entry) return false;
+        this.shadowLimited.add(entry.spec.id);
+        entry.threeObject.castShadow = false;
+        console.warn(`Shadow disabled on light "${entry.spec.name}": GPU texture limit reached`);
+        this.emit('lights:shadowLimit', { id: entry.spec.id });
+        return true;
+    }
+
     // ---------- Lights shipped inside .glb files ----------
 
     registerFileLights(root) {
@@ -916,18 +949,8 @@ class Registry extends EventTarget {
             env = this._studioEnvironment();
         }
         this.scene.environment = env;
-        this.applyEnvironmentIntensity(this.scene);
-    }
-
-    // three r160 has no scene.environmentIntensity, so the multiplier is pushed onto each
-    // material. Call this on anything added to the scene after the world was applied.
-    applyEnvironmentIntensity(root) {
-        const intensity = typeof this.world.environmentIntensity === 'number' ? this.world.environmentIntensity : 1;
-        root?.traverse(obj => {
-            if (!obj.material) return;
-            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-            mats.forEach(m => { if ('envMapIntensity' in m) m.envMapIntensity = intensity; });
-        });
+        // Since three r163 material.envMapIntensity no longer scales scene.environment.
+        this.scene.environmentIntensity = typeof this.world.environmentIntensity === 'number' ? this.world.environmentIntensity : 1;
     }
 
     _composeSkybox() {
@@ -996,7 +1019,7 @@ class Registry extends EventTarget {
 
     _loadAssetGltf(entry) {
         const url = `./scenes/${SCENE_ID}/assets/${entry.spec.filename}`;
-        new GLTFLoader().load(url, (gltf) => {
+        createGLTFLoader(this.rendererRef).load(url, (gltf) => {
             if (!this.assets.has(entry.spec.id)) return; // removed while loading
             const root = gltf.scene;
             root.userData.assetId = entry.spec.id;
@@ -1014,7 +1037,6 @@ class Registry extends EventTarget {
             entry.animations = Array.isArray(gltf.animations) ? gltf.animations : [];
             entry.loading = false;
             this._applyAssetSpec(entry, entry.spec);
-            this.applyEnvironmentIntensity(root);
             this.scene.add(root);
             this.registerFileLights(root);
             this.emit('assets:loaded', { id: entry.spec.id, spec: entry.spec, root, animations: entry.animations });
@@ -1105,6 +1127,8 @@ class Registry extends EventTarget {
         if (data.world) {
             this.world = { ...WORLD_DEFAULTS, ...data.world };
             // Scenes saved before file-light handling existed rendered those lights; keep that look.
+            // PCFSoft was removed from three.js; PCF + shadow radius is its replacement.
+            if (this.world.shadowMapType === 'PCFSoft') this.world.shadowMapType = 'PCF';
             // Scenes saved before environment lighting existed were tuned without it.
             if (!('environment' in data.world)) this.world.environment = 'None';
             if (!('fileLightsEnabled' in data.world)) {

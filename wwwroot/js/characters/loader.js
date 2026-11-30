@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createGLTFLoader } from '../scene/gltfLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { TARGET_HEIGHT } from '../config.js';
 import { playIntro, stopTransition } from './transitions.js';
@@ -162,7 +162,6 @@ function processAndAddModel(gltf, scene, url, name, transform, type, index, opti
                     }
                 }
 
-                registry.applyEnvironmentIntensity(model);
                 scene.add(model);
 
                 playIntro(model);
@@ -237,7 +236,7 @@ export function loadCharacterModel(scene, url, name, transform, type, index, opt
 
     console.log(`Loading ${type}: ${name} from ${url}`);
 
-    const loader = new GLTFLoader();
+    const loader = createGLTFLoader(registry.rendererRef);
     loader.load(
         url,
         (gltf) => {

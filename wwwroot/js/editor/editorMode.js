@@ -24,6 +24,7 @@ let liveCamera = null;
 let cameraHelper = null;
 let orbitControls = null;
 let transformControls = null;
+let transformHelper = null; // the gizmo visuals (scene object) since three r169
 let selectedTargetId = null;
 let proxyByKey = new Map();
 let scene = null;
@@ -57,7 +58,7 @@ export async function setMode(next) {
     setHelpersVisible(isEditor);
     if (transformControls) {
         if (!isEditor) detachGizmo();
-        transformControls.visible = isEditor && !!selectedTargetId;
+        transformHelper.visible = isEditor && !!selectedTargetId;
         transformControls.enabled = isEditor;
     }
     updateProxyVisibility();
@@ -80,7 +81,7 @@ export async function setMode(next) {
 function detachGizmo() {
     if (!transformControls) return;
     transformControls.detach();
-    transformControls.visible = false;
+    transformHelper.visible = false;
     selectedTargetId = null;
     updateProxyVisibility();
 }
@@ -96,7 +97,7 @@ export function selectTarget(key) {
     if (key === 'liveCamera') {
         transformControls.attach(liveCamera);
         setGizmoMode('translate');
-        transformControls.visible = true;
+        transformHelper.visible = true;
         updateProxyVisibility();
         return;
     }
@@ -107,7 +108,7 @@ export function selectTarget(key) {
         if (light?.target) {
             transformControls.attach(light.target);
             setGizmoMode('translate');
-            transformControls.visible = true;
+            transformHelper.visible = true;
         }
         updateProxyVisibility();
         return;
@@ -119,7 +120,7 @@ export function selectTarget(key) {
         if (light) {
             transformControls.attach(light);
             setGizmoMode('translate');
-            transformControls.visible = true;
+            transformHelper.visible = true;
         }
         updateProxyVisibility();
         return;
@@ -131,7 +132,7 @@ export function selectTarget(key) {
         if (proxy) {
             transformControls.attach(proxy);
             setGizmoMode('translate');
-            transformControls.visible = true;
+            transformHelper.visible = true;
         }
         updateProxyVisibility();
         return;
@@ -143,7 +144,7 @@ export function selectTarget(key) {
         if (root) {
             transformControls.attach(root);
             setGizmoMode('translate');
-            transformControls.visible = true;
+            transformHelper.visible = true;
         }
         updateProxyVisibility();
     }
@@ -530,7 +531,8 @@ export async function initEditor({ scene: sceneRef, editorCamera: ec, liveCamera
     transformControls.addEventListener('dragging-changed', (e) => {
         orbitControls.enabled = !e.value;
     });
-    scene.add(transformControls);
+    transformHelper = transformControls.getHelper();
+    scene.add(transformHelper);
     wireGizmoTransforms();
 
     initLightHelpers(scene);

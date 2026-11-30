@@ -53,6 +53,8 @@ const translations = {
 
         // === lights panel ===
         'lights.addLight': '+ Add Light',
+        'lights.shadowLimitTitle': 'Too many shadows for this GPU.',
+        'lights.shadowLimitBody': 'Shadows were turned off on: {names}. Each shadow-casting light uses one of the ~16 textures a material may use; turn off shadows on less important lights, then reload.',
         'lights.fileLights': 'Lights from scene file ({n})',
         'lights.fileLightsHint': 'Lights exported inside the .glb. Intensity 1 = the strength set in Blender.',
         'lights.color': 'Color',
@@ -337,6 +339,8 @@ const translations = {
 
         // === lights panel ===
         'lights.addLight': '+ 添加灯光',
+        'lights.shadowLimitTitle': '阴影数量超出此显卡的限制。',
+        'lights.shadowLimitBody': '已关闭以下灯光的阴影：{names}。每个投射阴影的灯光会占用材质可用的约 16 个纹理之一；请关闭次要灯光的阴影后重新加载。',
         'lights.fileLights': '场景文件中的灯光 ({n})',
         'lights.fileLightsHint': '导出在 .glb 中的灯光。强度 1 = Blender 中设置的强度。',
         'lights.color': '颜色',

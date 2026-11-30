@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createGLTFLoader } from './gltfLoader.js';
 import { SCENE_CONFIG, DEFAULT_POSITIONS } from '../config.js';
 import { state as characterState, applySlotTransform } from '../characters/loader.js';
 import { registry } from '../editor/registry.js';
@@ -121,13 +121,12 @@ export function loadBlenderScene(scene, liveCamera) {
     return new Promise((resolve, reject) => {
         console.log(`Loading Blender scene from: ${SCENE_CONFIG.sceneUrl}`);
 
-        const loader = new GLTFLoader();
+        const loader = createGLTFLoader(registry.rendererRef);
         loader.load(
             SCENE_CONFIG.sceneUrl,
             (gltf) => {
                 console.log('Blender scene loaded successfully');
 
-                registry.applyEnvironmentIntensity(gltf.scene);
                 scene.add(gltf.scene);
 
                 // Sharpens textures viewed at grazing angles (floors), which otherwise blur/shimmer.

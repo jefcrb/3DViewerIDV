@@ -37,7 +37,7 @@ import { initPerfMonitor, updatePerfMonitor } from './perf/statsMonitor.js';
 import { t } from './i18n.js';
 
 const canvas = document.getElementById('renderCanvas');
-const clock = new THREE.Clock();
+const timer = new THREE.Timer();
 
 let renderer, scene, editorCamera, liveCamera, editorControls, cameraHelper, postFx;
 
@@ -59,7 +59,8 @@ function animate(currentTime) {
     if (elapsed < MIN_FRAME_TIME) return;
     lastFrameTime = currentTime - (elapsed % MIN_FRAME_TIME);
 
-    const delta = clock.getDelta();
+    timer.update(currentTime);
+    const delta = timer.getDelta();
 
     if (characterState.loadedCharacters.hunter?.mixer) {
         characterState.loadedCharacters.hunter.mixer.update(delta);
