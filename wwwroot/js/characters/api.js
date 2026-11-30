@@ -1,19 +1,21 @@
 import { state as sceneState, hideDummyModels } from '../scene/loader.js';
-import { state as characterState, loadCharacterModel, disposeCharacterData } from './loader.js';
+import { state as characterState, loadCharacterModel, disposeCharacterData, invalidateSlot } from './loader.js';
 import { playOutro } from './transitions.js';
 import { fire } from '../animation/triggers.js';
 import { updateTeamColors } from '../state/teamColors.js';
 import { registry } from '../editor/registry.js';
 
-const isWebContext = window.location.hostname === 'localhost';
+const isWebContext = window.location.protocol.startsWith('http');
 let lastFetchedData = null;
 let lastHunterKey = null;
 let lastSurvivorKeys = [null, null, null, null];
 let lastHunterPicking = false;
 let lastSurvivorPicking = [false, false, false, false];
 let sceneLoadedFired = false;
+let lastJson = null;
 
 const pendingLoads = { hunter: null, survivors: [null, null, null, null] };
+const requestedUrls = { hunter: null, survivors: [null, null, null, null] };
 
 function cancelPending(slotKey) {
     if (slotKey === 'hunter') {
@@ -66,7 +68,8 @@ function fireDiffEvents(jsonData) {
     if (newHunterKey !== lastHunterKey) {
         if (newHunterKey === null) {
             fire('hunter_deselected', {});
-        } else if (lastHunterKey === null) {
+        } else {
+            // Also on a direct swap (X -> Y), matching the survivor slots.
             fire('hunter_selected', { name: jsonData.hunter?.name });
         }
     }
@@ -118,6 +121,7 @@ function fireDiffEvents(jsonData) {
 export function setupCharacterAPI(scene) {
     window.loadCharactersJson = function(jsonData) {
         console.log('Received character data from backend:', jsonData);
+        lastJson = jsonData;
 
         if (jsonData.teams) updateTeamColors(jsonData.teams);
 
@@ -135,8 +139,10 @@ export function setupCharacterAPI(scene) {
             ? jsonData.hunter.modelPath + jsonData.hunter.modelFile
             : null;
 
-        if (hunterUrl !== (characterState.loadedCharacters.hunter?.url || null)) {
+        if (hunterUrl !== requestedUrls.hunter) {
+            requestedUrls.hunter = hunterUrl;
             cancelPending('hunter');
+            invalidateSlot('hunter');
             if (characterState.loadedCharacters.hunter) {
                 const outgoing = characterState.loadedCharacters.hunter;
                 characterState.loadedCharacters.hunter = null;
@@ -163,8 +169,10 @@ export function setupCharacterAPI(scene) {
                     ? survivor.modelPath + survivor.modelFile
                     : null;
 
-                if (survivorUrl !== (characterState.loadedCharacters.survivors[index]?.url || null)) {
+                if (survivorUrl !== requestedUrls.survivors[index]) {
+                    requestedUrls.survivors[index] = survivorUrl;
                     cancelPending(`survivor_${index + 1}`);
+                    invalidateSlot('survivor', index);
                     if (characterState.loadedCharacters.survivors[index]) {
                         const outgoing = characterState.loadedCharacters.survivors[index];
                         characterState.loadedCharacters.survivors[index] = null;
@@ -186,8 +194,10 @@ export function setupCharacterAPI(scene) {
         }
 
         for (let i = (jsonData.survivors?.length || 0); i < 4; i++) {
+            requestedUrls.survivors[i] = null;
+            cancelPending(`survivor_${i + 1}`);
+            invalidateSlot('survivor', i);
             if (characterState.loadedCharacters.survivors[i]) {
-                cancelPending(`survivor_${i + 1}`);
                 const outgoing = characterState.loadedCharacters.survivors[i];
                 characterState.loadedCharacters.survivors[i] = null;
                 playOutro(outgoing.model).then(() => {
@@ -208,6 +218,18 @@ export function setupCharacterAPI(scene) {
     } else {
         console.log('[Init] WebView2 context detected, polling disabled');
     }
+}
+
+// Fires scene_loaded plus "selected"/"picking started" for everything currently picked, as a fresh
+// page load would. Used when the dev page switches to live: those triggers fired (and were
+// ignored) while the editor had firing paused.
+export function replayLiveTriggers() {
+    lastHunterKey = null;
+    lastSurvivorKeys = [null, null, null, null];
+    lastHunterPicking = false;
+    lastSurvivorPicking = [false, false, false, false];
+    fire('scene_loaded', {});
+    if (lastJson) fireDiffEvents(lastJson);
 }
 
 export function fireSceneLoaded() {

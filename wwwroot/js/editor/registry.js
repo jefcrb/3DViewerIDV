@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { DEV, SCENE_ID } from '../config.js';
 import { getTeamColor, onTeamColorsChange } from '../state/teamColors.js';
 
@@ -37,6 +38,19 @@ export const SKYBOX_MAPPINGS = {
     UV: THREE.UVMapping
 };
 
+// Image-based lighting source for PBR materials. Without one, metallic surfaces have
+// nothing to reflect and render black. 'Skybox' reuses an equirectangular skybox image;
+// it falls back to 'Studio' when no usable skybox is set.
+export const ENVIRONMENT_MODES = ['None', 'Studio', 'Skybox'];
+
+// Lights baked into the scene .glb or uploaded assets. Blender exports physical units
+// (lux / candela, ~683x Blender's watts), orders of magnitude above the editor's lights, so
+// they're off by default and fileLightsIntensity is relative to Blender's own strength values.
+const LUMENS_PER_WATT = 683;
+// Pre-0.11 builds always showed them at raw x 0.3; scenes saved back then keep that look.
+const LEGACY_FILE_LIGHTS_INTENSITY = 0.3 * LUMENS_PER_WATT;
+export const FILE_LIGHTS_INTENSITY_RANGE = [0.01, 300];
+
 export const TONE_MAPPING_TYPES = {
     None: THREE.NoToneMapping,
     Linear: THREE.LinearToneMapping,
@@ -71,6 +85,11 @@ const WORLD_DEFAULTS = {
     directionalShadowFar: SHADOW_DEFAULTS.far,
     toneMapping: 'ACESFilmic',
     toneMappingExposure: 1.0,
+    // New scenes get studio reflections so metallic materials don't render black.
+    environment: 'Studio',
+    environmentIntensity: 0.4,
+    fileLightsEnabled: false,
+    fileLightsIntensity: 1.0,
     // Ordered post-processing filter stack; each: { type, enabled, ...params }.
     // Passes are applied top-to-bottom between the scene RenderPass and OutputPass.
     postFx: [],
@@ -185,6 +204,7 @@ class Registry extends EventTarget {
         this.lights = new Map();
         this.slots = new Map();
         this.assets = new Map();
+        this.fileLights = [];
         this.liveCamera = {
             position: [8, 6, 8],
             rotation: [0, 0, 0],
@@ -247,6 +267,8 @@ class Registry extends EventTarget {
                 this.world.toneMappingExposure = renderer.toneMappingExposure;
             }
         }
+        // Scenes without saved settings never hydrate, so apply the default environment here.
+        this._applyEnvironment();
         this._commitStatic();
     }
 
@@ -357,7 +379,7 @@ class Registry extends EventTarget {
         this.staticLights.set(id, this._cloneLightSpec(newSpec));
         this._applyLightSpec(entry.threeObject, newSpec);
         this._syncSpotCone(entry);
-        this.emit('lights:update', { id, spec: newSpec, threeObject: entry.threeObject });
+        this.emit('lights:update', { id, spec: newSpec, threeObject: entry.threeObject, partial });
     }
 
     getLight(id) {
@@ -585,7 +607,7 @@ class Registry extends EventTarget {
         const newSpec = this._normalizeSlotSpec({ ...cur, ...partial });
         this.slots.set(id, newSpec);
         this.staticSlots.set(id, this._cloneSlotSpec(newSpec));
-        this.emit('slots:update', { id, spec: newSpec });
+        this.emit('slots:update', { id, spec: newSpec, partial });
     }
 
     getSlot(id) {
@@ -692,7 +714,7 @@ class Registry extends EventTarget {
                 this.liveCameraRef.updateProjectionMatrix();
             }
         }
-        this.emit('liveCamera:update', { spec: this.liveCamera });
+        this.emit('liveCamera:update', { spec: this.liveCamera, partial });
     }
 
     updateWorld(partial) {
@@ -759,6 +781,8 @@ class Registry extends EventTarget {
                 this.rendererRef.toneMappingExposure = this.world.toneMappingExposure;
             }
         }
+        this._applyEnvironment();
+        this._applyFileLights();
         for (const entry of this.lights.values()) {
             if (entry.threeObject.castShadow) {
                 configureShadow(entry.threeObject, entry.spec.extras, this.world);
@@ -816,6 +840,94 @@ class Registry extends EventTarget {
         }
         this._skyboxTexture = tex;
         if (this.scene) this.scene.background = tex;
+        this._applyEnvironment();
+    }
+
+    // Re-applies the saved (rest) state of lights, assets and the live camera to the scene,
+    // undoing whatever a sequence left behind. Slots are re-posed by the caller.
+    restoreRestPose() {
+        for (const entry of this.lights.values()) {
+            this._applyLightSpec(entry.threeObject, entry.spec);
+            this._syncSpotCone(entry);
+        }
+        for (const entry of this.assets.values()) {
+            if (entry.root) this._applyAssetSpec(entry, entry.spec);
+        }
+        const cam = this.liveCameraRef;
+        if (cam) {
+            cam.position.set(...this.liveCamera.position);
+            cam.rotation.set(...this.liveCamera.rotation);
+            if (cam.fov !== this.liveCamera.fov) {
+                cam.fov = this.liveCamera.fov;
+                cam.updateProjectionMatrix();
+            }
+        }
+    }
+
+    // ---------- Lights shipped inside .glb files ----------
+
+    registerFileLights(root) {
+        root.traverse(o => {
+            if (!o.isLight || o.userData.fileLight) return;
+            o.userData.fileLight = { rawIntensity: o.intensity };
+            this.fileLights.push(o);
+        });
+        this._applyFileLights();
+    }
+
+    // Drops lights whose asset has since been removed from the scene.
+    listFileLights() {
+        this.fileLights = this.fileLights.filter(l => {
+            let p = l;
+            while (p.parent) p = p.parent;
+            return p === this.scene;
+        });
+        return this.fileLights;
+    }
+
+    _applyFileLights() {
+        const on = !!this.world.fileLightsEnabled;
+        const scale = (this.world.fileLightsIntensity ?? 1) / LUMENS_PER_WATT;
+        for (const l of this.listFileLights()) {
+            l.visible = on;
+            l.intensity = l.userData.fileLight.rawIntensity * scale;
+        }
+    }
+
+    _studioEnvironment() {
+        if (!this._studioEnvTexture && this.rendererRef && !this.rendererRef.isWebGPURenderer) {
+            const pmrem = new THREE.PMREMGenerator(this.rendererRef);
+            const room = new RoomEnvironment(this.rendererRef);
+            this._studioEnvTexture = pmrem.fromScene(room, 0.04).texture;
+            room.dispose?.();
+            pmrem.dispose();
+        }
+        return this._studioEnvTexture ?? null;
+    }
+
+    _applyEnvironment() {
+        if (!this.scene) return;
+        const mode = this.world.environment;
+        let env = null;
+        if (mode === 'Skybox' && this._skyboxTexture
+            && this._skyboxTexture.mapping === THREE.EquirectangularReflectionMapping) {
+            env = this._skyboxTexture;
+        } else if (mode === 'Skybox' || mode === 'Studio') {
+            env = this._studioEnvironment();
+        }
+        this.scene.environment = env;
+        this.applyEnvironmentIntensity(this.scene);
+    }
+
+    // three r160 has no scene.environmentIntensity, so the multiplier is pushed onto each
+    // material. Call this on anything added to the scene after the world was applied.
+    applyEnvironmentIntensity(root) {
+        const intensity = typeof this.world.environmentIntensity === 'number' ? this.world.environmentIntensity : 1;
+        root?.traverse(obj => {
+            if (!obj.material) return;
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            mats.forEach(m => { if ('envMapIntensity' in m) m.envMapIntensity = intensity; });
+        });
     }
 
     _composeSkybox() {
@@ -902,7 +1014,9 @@ class Registry extends EventTarget {
             entry.animations = Array.isArray(gltf.animations) ? gltf.animations : [];
             entry.loading = false;
             this._applyAssetSpec(entry, entry.spec);
+            this.applyEnvironmentIntensity(root);
             this.scene.add(root);
+            this.registerFileLights(root);
             this.emit('assets:loaded', { id: entry.spec.id, spec: entry.spec, root, animations: entry.animations });
         }, undefined, (err) => {
             console.error(`Failed to load asset ${entry.spec.filename}:`, err);
@@ -921,6 +1035,7 @@ class Registry extends EventTarget {
 
     _applyAssetOpacity(root, opacity) {
         const o = Math.max(0, Math.min(1, opacity));
+        root.userData.opacity = o; // read back when keying what's on screen
         root.traverse(node => {
             if (!node.material) return;
             const mats = Array.isArray(node.material) ? node.material : [node.material];
@@ -957,7 +1072,7 @@ class Registry extends EventTarget {
         entry.spec = this._normalizeAssetSpec({ ...entry.spec, ...partial });
         this.staticAssets.set(id, this._cloneAssetSpec(entry.spec));
         this._applyAssetSpec(entry, entry.spec);
-        this.emit('assets:update', { id, spec: entry.spec, root: entry.root });
+        this.emit('assets:update', { id, spec: entry.spec, root: entry.root, partial });
     }
 
     getAsset(id) {
@@ -989,6 +1104,13 @@ class Registry extends EventTarget {
         // World first so shadow settings are live when lights are created.
         if (data.world) {
             this.world = { ...WORLD_DEFAULTS, ...data.world };
+            // Scenes saved before file-light handling existed rendered those lights; keep that look.
+            // Scenes saved before environment lighting existed were tuned without it.
+            if (!('environment' in data.world)) this.world.environment = 'None';
+            if (!('fileLightsEnabled' in data.world)) {
+                this.world.fileLightsEnabled = true;
+                this.world.fileLightsIntensity = LEGACY_FILE_LIGHTS_INTENSITY;
+            }
             this._applyWorldSpec();
             // Emit so subscribers (postFx composer, etc.) see the hydrated state — the
             // updateWorld path emits, so hydrate should too for symmetry.

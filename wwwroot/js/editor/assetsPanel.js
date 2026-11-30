@@ -4,6 +4,7 @@ import { t } from '../i18n.js';
 import { SCENE_ID } from '../config.js';
 import { clipManager } from '../animation/clips.js';
 import { listKnownEvents, eventLabel, playClip, stopClip } from '../animation/triggers.js';
+import { triggerGridHtml } from './triggerGrid.js';
 
 const RAD2DEG = 180 / Math.PI;
 const DEG2RAD = Math.PI / 180;
@@ -12,12 +13,7 @@ const expandedAssets = new Set();
 const expandedAssetClips = new Set();
 
 function triggerPills(kind, current, events) {
-    return events.map(e => `
-        <label class="trigger-pill">
-            <input type="checkbox" data-kind="${kind}" value="${e}" ${current.includes(e) ? 'checked' : ''}>
-            ${eventLabel(e)}
-        </label>
-    `).join('');
+    return triggerGridHtml(kind, current, events);
 }
 
 function clipBlock(clip) {
@@ -42,6 +38,11 @@ function clipBlock(clip) {
                     <input type="checkbox" class="loop-toggle" ${cfg.loop ? 'checked' : ''}>
                     ${t('clips.loop')}
                 </label>
+                ${cfg.loop ? '' : `
+            <label class="loop-row">
+                <input type="checkbox" class="hold-toggle" ${cfg.hold ? 'checked' : ''}>
+                ${t('clips.hold')}
+            </label>`}
                 <label>${t('clips.speed')}
                     <input type="number" class="speed-input" step="0.1" min="0.05" value="${(cfg.speed ?? 1.0).toFixed(2)}">
                 </label>
@@ -81,6 +82,8 @@ function wireClipBlock(root, clip) {
         clipManager.updateConfig(clip.name, { loop: e.target.checked });
         renderAssetsPanel();
     };
+    const hold = root.querySelector('.hold-toggle');
+    if (hold) hold.onchange = (e) => clipManager.updateConfig(clip.name, { hold: e.target.checked });
     const speed = root.querySelector('.speed-input');
     if (speed) speed.oninput = (e) => {
         const raw = parseFloat(e.target.value);

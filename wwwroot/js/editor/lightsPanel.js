@@ -1,4 +1,4 @@
-import { registry, intToHex } from './registry.js';
+import { registry, intToHex, FILE_LIGHTS_INTENSITY_RANGE } from './registry.js';
 import { selectTarget } from './editorMode.js';
 import { t } from '../i18n.js';
 import { bindingSelectHtml, effectiveColor } from './colorBinding.js';
@@ -215,6 +215,38 @@ function lightRow(spec) {
     return row;
 }
 
+// Log-scale slider: useful values span 0.01 (dim accent) to a few hundred (legacy scenes).
+const [FL_MIN, FL_MAX] = FILE_LIGHTS_INTENSITY_RANGE;
+const flToSlider = v => Math.log(Math.max(FL_MIN, v) / FL_MIN) / Math.log(FL_MAX / FL_MIN);
+const flFromSlider = x => FL_MIN * Math.pow(FL_MAX / FL_MIN, x);
+const flFormat = v => v >= 10 ? v.toFixed(0) : v.toFixed(2);
+
+function fileLightsRow(count) {
+    const w = registry.world;
+    const row = document.createElement('div');
+    row.className = 'editor-note file-lights-row row-body';
+    row.title = t('lights.fileLightsHint');
+    row.innerHTML = `
+        <label><input type="checkbox" id="fileLightsEnabled" ${w.fileLightsEnabled ? 'checked' : ''}>
+            ${t('lights.fileLights').replace('{n}', count)}</label>
+        <label class="slider-row">${t('lights.intensity')}
+            <input type="range" id="fileLightsIntensity" min="0" max="1" step="0.001"
+                value="${flToSlider(w.fileLightsIntensity)}" ${w.fileLightsEnabled ? '' : 'disabled'}>
+            <span id="fileLightsIntensityValue">${flFormat(w.fileLightsIntensity)}</span>
+        </label>`;
+    const slider = row.querySelector('#fileLightsIntensity');
+    row.querySelector('#fileLightsEnabled').onchange = (e) => {
+        registry.updateWorld({ fileLightsEnabled: e.target.checked });
+        slider.disabled = !e.target.checked;
+    };
+    slider.oninput = () => {
+        const v = flFromSlider(parseFloat(slider.value));
+        row.querySelector('#fileLightsIntensityValue').textContent = flFormat(v);
+        registry.updateWorld({ fileLightsIntensity: v });
+    };
+    return row;
+}
+
 export function renderLightsPanel() {
     const pane = document.querySelector('.tab-pane[data-tab="lights"]');
     if (!pane) return;
@@ -222,6 +254,9 @@ export function renderLightsPanel() {
 
     const list = document.createElement('div');
     list.className = 'editor-list';
+    const fileLights = registry.listFileLights();
+    if (fileLights.length) pane.appendChild(fileLightsRow(fileLights.length));
+
     registry.listLights().forEach(spec => list.appendChild(lightRow(spec)));
     pane.appendChild(list);
 

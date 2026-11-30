@@ -38,6 +38,12 @@ class ClipManager extends EventTarget {
         mixer.addEventListener('finished', (e) => {
             const name = this._findClipNameForAction(e.action);
             if (!name) return;
+            // Holding keeps the clamped action alive so the final pose stays (e.g. a door stays
+            // open); stop()/Stop All still restore the pre-play pose.
+            if (this.clips.get(name)?.config.hold) {
+                this._emit('clip:stop', { name, reason: 'finished' });
+                return;
+            }
             this._restoreSnapshot(name);
             this._detachAction(name);
             this._emit('clip:stop', { name, reason: 'finished' });
@@ -52,9 +58,18 @@ class ClipManager extends EventTarget {
             let name = baseName;
             let n = 1;
             while (this.clips.has(name)) { n++; name = `${baseName} (${n})`; }
-            const pending = this._pendingConfigs[name];
+            // Saved under a key that survives renaming the asset; older saves used the display name.
+            let key = `${sourceId}/${localName}`;
+            let k = 1;
+            while ([...this.clips.values()].some(c => c.key === key)) { k++; key = `${sourceId}/${localName} (${k})`; }
+            const pending = this._pendingConfigs[key] ?? this._pendingConfigs[name];
+            if (pending && this._pendingConfigs[name] && !this._pendingConfigs[key]) {
+                this._pendingConfigs[key] = this._pendingConfigs[name];
+                delete this._pendingConfigs[name];
+            }
             this.clips.set(name, {
                 name,
+                key,
                 localName,
                 sourceId,
                 clip: raw,
@@ -63,8 +78,9 @@ class ClipManager extends EventTarget {
                     triggers: Array.isArray(pending.triggers) ? [...pending.triggers] : [],
                     stopTriggers: Array.isArray(pending.stopTriggers) ? [...pending.stopTriggers] : [],
                     loop: !!pending.loop,
+                    hold: !!pending.hold,
                     speed: typeof pending.speed === 'number' && pending.speed > 0 ? pending.speed : 1.0
-                } : { triggers: [], stopTriggers: [], loop: false, speed: 1.0 }
+                } : { triggers: [], stopTriggers: [], loop: false, hold: false, speed: 1.0 }
             });
         }
         this._emit('source:add', { sourceId });
@@ -146,7 +162,7 @@ class ClipManager extends EventTarget {
         action.reset();
         action.timeScale = entry.config.speed ?? 1.0;
         action.setLoop(entry.config.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
-        action.clampWhenFinished = false;
+        action.clampWhenFinished = !!entry.config.hold;
         action.play();
         this.actions.set(name, action);
         this._emit('clip:play', { name });
@@ -173,12 +189,15 @@ class ClipManager extends EventTarget {
     }
 
     serialize() {
-        const out = {};
+        // Start from the hydrated configs so clips whose asset is still loading (or failed to
+        // load) keep their triggers instead of being dropped on the next autosave.
+        const out = { ...this._pendingConfigs };
         for (const entry of this.clips.values()) {
-            out[entry.name] = {
+            out[entry.key] = {
                 triggers: [...entry.config.triggers],
                 stopTriggers: [...entry.config.stopTriggers],
                 loop: !!entry.config.loop,
+                hold: !!entry.config.hold,
                 speed: entry.config.speed ?? 1.0
             };
         }
@@ -188,13 +207,14 @@ class ClipManager extends EventTarget {
     hydrate(data) {
         if (!data || typeof data !== 'object') return;
         this._pendingConfigs = { ...data };
-        for (const [name, cfg] of Object.entries(data)) {
-            const entry = this.clips.get(name);
+        for (const [savedKey, cfg] of Object.entries(data)) {
+            const entry = this.clips.get(savedKey) || [...this.clips.values()].find(c => c.key === savedKey);
             if (!entry) continue;
             entry.config = {
                 triggers: Array.isArray(cfg.triggers) ? [...cfg.triggers] : [],
                 stopTriggers: Array.isArray(cfg.stopTriggers) ? [...cfg.stopTriggers] : [],
                 loop: !!cfg.loop,
+                hold: !!cfg.hold,
                 speed: typeof cfg.speed === 'number' && cfg.speed > 0 ? cfg.speed : 1.0
             };
         }

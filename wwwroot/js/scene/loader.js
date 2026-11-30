@@ -1,7 +1,10 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { SCENE_CONFIG, DEFAULT_POSITIONS } from '../config.js';
-import { state as characterState } from '../characters/loader.js';
+import { state as characterState, applySlotTransform } from '../characters/loader.js';
+import { registry } from '../editor/registry.js';
+
+const TEXTURE_SLOTS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'specularColorMap', 'specularIntensityMap'];
 
 export const state = {
     dummyModels: {
@@ -124,7 +127,11 @@ export function loadBlenderScene(scene, liveCamera) {
             (gltf) => {
                 console.log('Blender scene loaded successfully');
 
+                registry.applyEnvironmentIntensity(gltf.scene);
                 scene.add(gltf.scene);
+
+                // Sharpens textures viewed at grazing angles (floors), which otherwise blur/shimmer.
+                const maxAniso = registry.rendererRef?.capabilities?.getMaxAnisotropy?.() ?? 1;
 
                 let lightCount = 0;
                 gltf.scene.traverse((child) => {
@@ -132,16 +139,21 @@ export function loadBlenderScene(scene, liveCamera) {
                         child.castShadow = true;
                         child.receiveShadow = true;
 
-                        if (child.material && child.material.emissive) {
-                            child.material.emissive.setHex(0x000000);
-                            child.material.emissiveIntensity = 0;
-                        }
+                        // Emission from Blender (Emission shader / Principled emission) is kept as exported.
+                        const mats = Array.isArray(child.material) ? child.material : [child.material];
+                        mats.forEach(m => {
+                            if (!m) return;
+                            TEXTURE_SLOTS.forEach(slot => {
+                                if (m[slot] && m[slot].anisotropy !== maxAniso) {
+                                    m[slot].anisotropy = maxAniso;
+                                    m[slot].needsUpdate = true;
+                                }
+                            });
+                        });
                     }
 
                     if (child.isLight) {
                         lightCount++;
-                        const originalIntensity = child.intensity;
-                        child.intensity *= SCENE_CONFIG.lightIntensityMultiplier;
 
                         if (child.isDirectionalLight) {
                             configureLightShadow(child, 2048);
@@ -157,10 +169,10 @@ export function loadBlenderScene(scene, liveCamera) {
                     }
                 });
 
-                if (lightCount === 0) {
-                    console.warn('No lights in Blender scene (studio lights handle illumination)');
-                } else {
-                    console.log(`Configured ${lightCount} light(s) from Blender`);
+                // Visibility/intensity of these is owned by the registry (world.fileLights*).
+                registry.registerFileLights(gltf.scene);
+                if (lightCount > 0) {
+                    console.log(`Scene file contains ${lightCount} light(s), on: ${registry.world.fileLightsEnabled}`);
                 }
 
                 if (gltf.cameras && gltf.cameras.length > 0 && liveCamera) {
@@ -218,12 +230,7 @@ export function applyRegistrySlotsToCharacterPositions(registry) {
         }
     }
 
-    const applyLive = (model, t) => {
-        model.position.copy(t.position);
-        model.rotation.copy(t.rotation);
-        const base = model.userData.baseScale ?? 1;
-        model.scale.set(base * t.scale.x, base * t.scale.y, base * t.scale.z);
-    };
+    const applyLive = (model, t) => applySlotTransform(model, t);
     const hunterChar = characterState.loadedCharacters.hunter;
     if (hunterChar?.model && updates.hunter) applyLive(hunterChar.model, updates.hunter);
     for (let i = 0; i < 4; i++) {

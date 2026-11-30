@@ -11,7 +11,7 @@
 
 import * as THREE from 'three';
 import { registry, hexToInt, intToHex } from '../editor/registry.js';
-import { state as characterState } from '../characters/loader.js';
+import { state as characterState, applySlotTransform } from '../characters/loader.js';
 import { getTeamColor } from '../state/teamColors.js';
 
 function newId(prefix) {
@@ -87,6 +87,18 @@ const PROP_KINDS = {
     color: 'color',
     extras: 'extras'
 };
+
+function isValidTrackValue(kind, v) {
+    switch (kind) {
+        case 'vec3':
+        case 'vec3-slerp':
+            return Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
+        case 'number': return Number.isFinite(v);
+        case 'color': return typeof v === 'string' || Number.isFinite(v);
+        case 'extras': return !!v && typeof v === 'object';
+        default: return v !== undefined && v !== null;
+    }
+}
 
 function propKindOf(trackKey) {
     const dot = trackKey.lastIndexOf('.');
@@ -189,6 +201,36 @@ function captureAsset(spec) {
         scale: [...spec.scale],
         opacity: spec.opacity ?? 1
     };
+}
+
+// What is rendered right now (after scrubbing / preview / gizmo drags), as opposed to the
+// saved rest values the capture* helpers above read.
+function captureLightOnScreen(entry) {
+    const out = captureLight(entry.spec);
+    const l = entry.threeObject;
+    out.intensity = l.intensity;
+    if (l.color) out.color = '#' + l.color.getHexString();
+    out.position = l.position.toArray();
+    if (l.target) out.target = l.target.position.toArray();
+    if (l.isSpotLight) {
+        out.extras.angle = l.angle;
+        out.penumbra = l.penumbra;
+        const u = entry.coneMesh?.material?.uniforms?.uOpacity;
+        if (u) out.coneOpacity = u.value;
+    }
+    if (l.isSpotLight || l.isPointLight) out.extras.distance = l.distance;
+    return out;
+}
+
+function captureAssetOnScreen(entry) {
+    const out = captureAsset(entry.spec);
+    const root = entry.root;
+    if (!root) return out;
+    out.position = root.position.toArray();
+    out.rotation = [root.rotation.x, root.rotation.y, root.rotation.z];
+    out.scale = root.scale.toArray();
+    if (typeof root.userData.opacity === 'number') out.opacity = root.userData.opacity;
+    return out;
 }
 
 function captureLiveCamera() {
@@ -310,7 +352,6 @@ function applyLightSnapshot(id, vals) {
     if (vals.coneOpacity != null) {
         const o = Math.max(0, Math.min(1, vals.coneOpacity));
         if (entry.coneMesh?.material?.uniforms?.uOpacity) entry.coneMesh.material.uniforms.uOpacity.value = o;
-        if (entry.spec.extras) entry.spec.extras.coneOpacity = o;
     }
     if (vals.extras) {
         if (vals.extras.angle != null && light.isSpotLight) light.angle = vals.extras.angle;
@@ -322,7 +363,6 @@ function applyLightSnapshot(id, vals) {
         if (vals.extras.coneOpacity != null && entry.coneMesh?.material?.uniforms?.uOpacity) {
             const o = Math.max(0, Math.min(1, vals.extras.coneOpacity));
             entry.coneMesh.material.uniforms.uOpacity.value = o;
-            if (entry.spec.extras) entry.spec.extras.coneOpacity = o;
         }
     }
     // Cone shader/orientation reads from spec normally; sequencer bypasses spec, so pull
@@ -351,11 +391,7 @@ function applySlotSnapshot(id, vals) {
         const idx = parseInt(role.split('_')[1]) - 1;
         if (idx >= 0 && idx < 4) charData = characterState.loadedCharacters.survivors[idx];
     }
-    if (charData && charData.model) {
-        const m = charData.model;
-        if (vals.position) m.position.set(...vals.position);
-        if (vals.rotation) m.rotation.set(...vals.rotation);
-    }
+    if (charData && charData.model) applySlotTransform(charData.model, vals);
 }
 
 function applyLiveCameraSnapshot(vals) {
@@ -438,11 +474,16 @@ function legacyKeyframesToTracks(keyframes, targets) {
 
 // -------- Sequencer --------
 
+// Seconds a resumed loop takes to ease from where the interrupting one-shot left the object.
+const DEFAULT_BLEND_BACK = 0.5;
+
 class Sequencer extends EventTarget {
     constructor() {
         super();
         this.sequences = new Map();
         this.active = new Map();
+        // Loops paused by a one-shot on the same object: loopId -> { runner, elapsed, by }.
+        this.suspended = new Map();
         this.now = 0;
     }
 
@@ -464,8 +505,12 @@ class Sequencer extends EventTarget {
             tracks = {};
             for (const [key, entries] of Object.entries(spec.tracks)) {
                 if (!Array.isArray(entries)) continue;
-                tracks[key] = entries
-                    .filter(e => e && typeof e.t === 'number' && e.value !== undefined)
+                const kind = propKindOf(key);
+                const valid = entries.filter(e => e && Number.isFinite(e.t) && isValidTrackValue(kind, e.value));
+                if (valid.length !== entries.length) {
+                    console.warn(`Sequence "${spec.name || spec.id}": dropped ${entries.length - valid.length} malformed entr(y/ies) in ${key}`);
+                }
+                tracks[key] = valid
                     .map(e => {
                         const out = {
                             t: roundT(e.t),
@@ -513,6 +558,9 @@ class Sequencer extends EventTarget {
             id,
             name: spec.name || `sequence_${this.sequences.size + 1}`,
             loop,
+            // Loops only: what happens when a one-shot on the same object interrupts it.
+            onInterrupt: spec.onInterrupt === 'stop' ? 'stop' : 'resume',
+            blendBack: Number.isFinite(spec.blendBack) && spec.blendBack >= 0 ? spec.blendBack : DEFAULT_BLEND_BACK,
             triggers,
             stopTriggers,
             targets,
@@ -695,11 +743,34 @@ class Sequencer extends EventTarget {
         }
     }
 
-    recordKeyframe(id, t) {
+    // Like captureSnapshot, but lights/assets are read from the scene so a key added at the
+    // playhead matches what is shown. Slots (whose character models carry per-model offsets)
+    // use the sequence's own interpolated value at t.
+    _captureOnScreen(seq, t) {
+        const snap = captureSnapshot(seq.targets);
+        const sampled = this._synthesizeSnapshotAt(seq, t);
+        for (const target of seq.targets) {
+            if (target.startsWith('light:')) {
+                const id = target.slice('light:'.length);
+                const entry = registry.getLight(id);
+                if (entry) snap.lights[id] = captureLightOnScreen(entry);
+            } else if (target.startsWith('asset:')) {
+                const id = target.slice('asset:'.length);
+                const entry = registry.getAsset(id);
+                if (entry) snap.assets[id] = captureAssetOnScreen(entry);
+            } else if (target.startsWith('slot:')) {
+                const id = target.slice('slot:'.length);
+                if (sampled.slots[id]) snap.slots[id] = { ...snap.slots[id], ...sampled.slots[id] };
+            }
+        }
+        return snap;
+    }
+
+    recordKeyframe(id, t, opts = {}) {
         const seq = this.sequences.get(id);
         if (!seq) return;
         this._ensureTracksForTargets(seq);
-        const snapshot = captureSnapshot(seq.targets);
+        const snapshot = opts.onScreen ? this._captureOnScreen(seq, t) : captureSnapshot(seq.targets);
         for (const [trackKey, entries] of Object.entries(seq.tracks)) {
             const { target, prop } = splitTrackKey(trackKey);
             const v = readSnapshotProp(snapshot, target, prop);
@@ -803,11 +874,11 @@ class Sequencer extends EventTarget {
         return out;
     }
 
-    recordTrackEntry(seqId, trackKey, t) {
+    recordTrackEntry(seqId, trackKey, t, opts = {}) {
         const seq = this.sequences.get(seqId);
         if (!seq) return;
         const { target, prop } = splitTrackKey(trackKey);
-        const snap = captureSnapshot([target]);
+        const snap = opts.onScreen ? this._captureOnScreen(seq, t) : captureSnapshot([target]);
         const value = readSnapshotProp(snap, target, prop);
         if (value === undefined) return;
         if (!seq.tracks[trackKey]) seq.tracks[trackKey] = [];
@@ -872,7 +943,9 @@ class Sequencer extends EventTarget {
         if (!seq || !seq.tracks[trackKey]) return;
         const entry = seq.tracks[trackKey].find(e => sameT(e.t, oldT));
         if (!entry) return;
-        entry.t = roundT(Math.max(0, newT));
+        const rn = roundT(Math.max(0, newT));
+        if (!sameT(rn, oldT) && seq.tracks[trackKey].some(e => e !== entry && sameT(e.t, rn))) return false;
+        entry.t = rn;
         seq.tracks[trackKey].sort((a, b) => a.t - b.t);
         this._rebuildKeyframes(seq);
         this._emit('seq:update', { id: seqId, spec: seq });
@@ -915,10 +988,17 @@ class Sequencer extends EventTarget {
         this._emit('seq:update', { id: seqId, spec: seq });
     }
 
+    // True when another keyframe already sits at newT, so moving oldT there would collide.
+    _timeOccupied(seq, oldT, newT) {
+        if (sameT(oldT, newT)) return false;
+        return Object.values(seq.tracks).some(entries => entries.some(e => sameT(e.t, newT)));
+    }
+
     _writeSnapshotToExistingTracks(seq, t, snap) {
         for (const [trackKey, entries] of Object.entries(seq.tracks)) {
             const entry = entries.find(e => sameT(e.t, t));
-            if (!entry) continue;
+            // #13: locked entries are only changed by explicit per-entry edits.
+            if (!entry || entry.locked) continue;
             const { target, prop } = splitTrackKey(trackKey);
             const v = readSnapshotProp(snap, target, prop);
             if (v !== undefined) entry.value = deepClone(v);
@@ -929,6 +1009,7 @@ class Sequencer extends EventTarget {
         const seq = this.sequences.get(id);
         if (!seq) return;
         const rt = roundT(oldT), rn = roundT(Math.max(0, newT));
+        if (this._timeOccupied(seq, rt, rn)) return false;
         let changed = false;
         for (const entries of Object.values(seq.tracks)) {
             for (const e of entries) if (sameT(e.t, rt)) { e.t = rn; changed = true; }
@@ -961,6 +1042,7 @@ class Sequencer extends EventTarget {
         if (!seq || seq.keyframes.indexOf(kfRef) < 0) return;
         const oldT = kfRef.t;
         const rn = roundT(Math.max(0, newT));
+        if (this._timeOccupied(seq, oldT, rn)) return false;
         for (const entries of Object.values(seq.tracks)) {
             for (const e of entries) if (sameT(e.t, oldT)) e.t = rn;
             entries.sort((a, b) => a.t - b.t);
@@ -983,29 +1065,97 @@ class Sequencer extends EventTarget {
             console.warn(`Sequence "${seq.name}" has no keyframes`);
             return;
         }
+        // Wall clock, same base as the rAF timestamps update() receives. this.now only
+        // advances while frames render, so it is stale when a trigger fires on a hidden page.
+        const nowS = performance.now() / 1000;
+
+        // One object, one animation: whatever ran on this target is interrupted.
+        this.suspended.delete(id);
+        this.active.delete(id); // re-trigger moves it to the end of the map (applied last)
+        for (const [otherId, other] of Array.from(this.active)) {
+            if (other.sequence.targets[0] === seq.targets[0]) this._interrupt(otherId, other, seq, nowS);
+        }
+
         this.active.set(id, {
             sequence: seq,
-            startTime: this.now,
+            startTime: nowS,
             iterationCount: opts.iterationCount ?? 1,
             iterationsDone: 0
         });
         this._emit('seq:play', { id });
     }
 
+    // A loop interrupted by a one-shot waits (unless set to stop) and resumes when that one-shot
+    // ends. Anything else is replaced. Loops waiting on a replaced one-shot now wait on the
+    // newcomer, or stop if the newcomer is itself a loop.
+    _interrupt(otherId, other, bySeq, nowS) {
+        this.active.delete(otherId);
+        const os = other.sequence;
+        if (os.loop && !bySeq.loop && os.onInterrupt !== 'stop') {
+            this.suspended.set(otherId, { runner: other, elapsed: nowS - other.startTime, by: bySeq.id });
+        } else {
+            this._emit('seq:stop', { id: otherId });
+        }
+        for (const [loopId, s] of Array.from(this.suspended)) {
+            if (s.by !== otherId) continue;
+            if (bySeq.loop) {
+                this.suspended.delete(loopId);
+                this._emit('seq:stop', { id: loopId });
+            } else {
+                s.by = bySeq.id;
+            }
+        }
+    }
+
+    // Called when a one-shot ends (or is stopped) at local time byT: resume the loops it paused,
+    // from where they paused, easing out of the one-shot's last values.
+    _resumeAfter(bySeq, byT, nowS) {
+        for (const [loopId, s] of Array.from(this.suspended)) {
+            if (s.by !== bySeq.id) continue;
+            this.suspended.delete(loopId);
+            const runner = s.runner;
+            runner.startTime = nowS - s.elapsed;
+            runner.blend = null;
+            const dur = runner.sequence.blendBack ?? DEFAULT_BLEND_BACK;
+            if (dur > 0) {
+                const from = {};
+                for (const [key, entries] of Object.entries(bySeq.tracks || {})) {
+                    if (entries.length && runner.sequence.tracks?.[key]?.length) {
+                        from[key] = this._sampleTrackAt(key, entries, byT);
+                    }
+                }
+                if (Object.keys(from).length) runner.blend = { from, start: nowS, dur };
+            }
+            this.active.set(loopId, runner);
+            this._emit('seq:play', { id: loopId });
+        }
+    }
+
     stop(id) {
+        if (this.suspended.delete(id)) {
+            this._emit('seq:stop', { id });
+            return;
+        }
         const runner = this.active.get(id);
         if (!runner) return;
         this.active.delete(id);
         // Freeze at whatever the last tick wrote — consistent with natural completion.
         this._emit('seq:stop', { id });
+        const nowS = performance.now() / 1000;
+        const duration = this.effectiveDuration(runner.sequence);
+        const elapsed = Math.max(0, nowS - runner.startTime);
+        this._resumeAfter(runner.sequence, duration > 0 ? Math.min(elapsed, duration) : 0, nowS);
     }
 
     stopAll() {
+        // Clear waiting loops first so stopping their interrupter doesn't resume them.
+        for (const id of Array.from(this.suspended.keys())) this.stop(id);
         for (const id of Array.from(this.active.keys())) this.stop(id);
     }
 
+    // Paused loops count as playing: they will continue, and Stop should cancel them.
     isPlaying(id) {
-        return this.active.has(id);
+        return this.active.has(id) || this.suspended.has(id);
     }
 
     update(seconds) {
@@ -1016,10 +1166,11 @@ class Sequencer extends EventTarget {
             const elapsed = seconds - runner.startTime;
 
             if (duration <= 0) {
-                this._tickSequence(seq, 0);
+                this._tickSequence(seq, 0, runner);
                 if (runner.iterationCount !== Infinity) {
                     this.active.delete(id);
                     this._emit('seq:stop', { id });
+                    this._resumeAfter(seq, 0, seconds);
                 }
                 continue;
             }
@@ -1029,12 +1180,13 @@ class Sequencer extends EventTarget {
 
             if (runner.iterationCount !== Infinity && iterations >= runner.iterationCount) {
                 this.active.delete(id);
-                this._tickSequence(seq, duration);
+                this._tickSequence(seq, duration, runner);
                 this._emit('seq:stop', { id });
+                this._resumeAfter(seq, duration, seconds);
                 continue;
             }
 
-            this._tickSequence(seq, localTime);
+            this._tickSequence(seq, localTime, runner);
         }
     }
 
@@ -1051,28 +1203,40 @@ class Sequencer extends EventTarget {
         this._emit('seq:scrub', { id, t: clamped, duration });
     }
 
-    _tickSequence(seq, t) {
+    _tickSequence(seq, t, runner = null) {
+        // Blend-back after an interruption: ease from the interrupter's last values.
+        const blend = runner?.blend;
+        let k = 1;
+        if (blend) {
+            k = Math.min(1, Math.max(0, (this.now - blend.start) / blend.dur));
+            if (k >= 1) runner.blend = null;
+        }
         for (const [trackKey, entries] of Object.entries(seq.tracks || {})) {
             if (entries.length === 0) continue;
             const kind = propKindOf(trackKey);
-            if (entries.length === 1) {
-                applyTrackValue(trackKey, effectiveEntryValue(entries[0]));
-                continue;
+            let value = this._effectiveValueAt(kind, entries, t);
+            if (blend && k < 1 && blend.from[trackKey] !== undefined) {
+                value = interpolateTrackValue(kind, blend.from[trackKey], value, ease('cubicInOut', k));
             }
-            let a = entries[0], b = entries[entries.length - 1];
-            for (let i = 0; i < entries.length - 1; i++) {
-                if (entries[i].t <= t && t <= entries[i + 1].t) {
-                    a = entries[i];
-                    b = entries[i + 1];
-                    break;
-                }
-            }
-            if (t <= a.t) { applyTrackValue(trackKey, effectiveEntryValue(a)); continue; }
-            if (t >= b.t) { applyTrackValue(trackKey, effectiveEntryValue(b)); continue; }
-            const u = (t - a.t) / (b.t - a.t);
-            const eased = ease(a.easing || 'cubicInOut', u);
-            applyTrackValue(trackKey, interpolateTrackValue(kind, effectiveEntryValue(a), effectiveEntryValue(b), eased));
+            applyTrackValue(trackKey, value);
         }
+    }
+
+    // Like _sampleTrackAt, but resolves team-color bindings for playback.
+    _effectiveValueAt(kind, entries, t) {
+        if (entries.length === 1) return effectiveEntryValue(entries[0]);
+        let a = entries[0], b = entries[entries.length - 1];
+        for (let i = 0; i < entries.length - 1; i++) {
+            if (entries[i].t <= t && t <= entries[i + 1].t) {
+                a = entries[i];
+                b = entries[i + 1];
+                break;
+            }
+        }
+        if (t <= a.t) return effectiveEntryValue(a);
+        if (t >= b.t) return effectiveEntryValue(b);
+        const u = (t - a.t) / (b.t - a.t);
+        return interpolateTrackValue(kind, effectiveEntryValue(a), effectiveEntryValue(b), ease(a.easing || 'cubicInOut', u));
     }
 
     serialize() {
@@ -1080,6 +1244,8 @@ class Sequencer extends EventTarget {
             id: s.id,
             name: s.name,
             loop: !!s.loop,
+            onInterrupt: s.onInterrupt || 'resume',
+            blendBack: s.blendBack ?? DEFAULT_BLEND_BACK,
             triggers: [...s.triggers],
             stopTriggers: [...(s.stopTriggers || [])],
             targets: [...s.targets],

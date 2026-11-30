@@ -422,6 +422,10 @@ body select option {
     color: white;
 }
 .editor-actions #saveAllBtn:hover { background: #6750d4; }
+.editor-header { flex-wrap: wrap; row-gap: 0; }
+#saveStatus { flex-basis: 100%; text-align: right; font-size: 10px; color: #7a7a7a; min-height: 12px; }
+#saveStatus[data-state="saving"] { color: #b3b3b3; }
+#saveStatus[data-state="error"] { color: #ff6b6b; font-weight: 600; }
 
 .editor-tabs {
     display: flex;
@@ -638,10 +642,11 @@ body select option {
    so a horizontal slider has room to breathe (the animations tab is narrow). */
 .sequence-scrub-bar {
     position: fixed;
-    left: 50%;
+    /* Right of #editorPanel (left 12 + width 360 + gap 12) so the panel stays usable. */
+    left: 384px;
+    right: 20px;
     bottom: 20px;
-    transform: translateX(-50%);
-    width: min(1040px, calc(100vw - 40px));
+    max-width: 1040px;
     background: rgba(30, 30, 30, 0.95);
     border: 1px solid #3c3c3c;
     border-radius: 8px;
@@ -1555,6 +1560,7 @@ select.color-binding-select {
 }
 .editor-note p { margin: 4px 0; }
 .editor-note strong { color: #e5e5e5; }
+.file-lights-row > label:first-child { color: #e5e5e5; }
 
 .trigger-list {
     display: flex;
@@ -1580,6 +1586,25 @@ select.color-binding-select {
     color: white;
 }
 .trigger-pill input { margin: 0; }
+
+/* Compact trigger picker (editor/triggerGrid.js) */
+.trigger-list { flex-direction: column; align-items: flex-start; }
+.trigger-grid {
+    display: grid;
+    grid-template-columns: auto repeat(4, 1fr);
+    align-items: center;
+    gap: 1px 2px;
+    width: 100%;
+    font-size: 10px;
+}
+.tg-col-label { text-align: center; color: #8a8a8a; white-space: nowrap; }
+.tg-row-label { color: #b3b3b3; padding-right: 8px; white-space: nowrap; }
+.tg-cell { display: flex; justify-content: center; padding: 2px 0; border-radius: 3px; cursor: pointer; }
+.tg-cell:hover { background: #333; }
+.tg-cell:has(input:checked) { background: rgba(123, 97, 255, 0.25); }
+.tg-cell input { margin: 0; cursor: pointer; accent-color: #7b61ff; }
+.test-trigger-bar { align-items: center; }
+.test-trigger-bar select { flex: 1; min-width: 0; }
 
 /* ==================== KEYFRAME EDITOR ==================== */
 
@@ -2019,3 +2044,17 @@ select.color-binding-select {
 #feedbackTab .feedback-github:hover {
     text-decoration: underline;
 }
+
+/* Too narrow to fit beside the editor panel: fall back to full width over it. */
+@media (max-width: 900px) {
+    .sequence-scrub-bar { left: 20px; }
+}
+
+/* The feedback box shares the bottom-right corner with the timeline drawer. */
+body.scrub-open #feedbackTab { display: none !important; }
+
+/* Loop interruption settings + collapsible stop triggers (animations panel) */
+.interrupt-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: 11px; }
+.interrupt-row label { display: flex; align-items: center; gap: 4px; }
+.interrupt-row .blend-input { width: 48px; }
+details.stop-triggers > summary { cursor: pointer; color: #b3b3b3; font-size: 11px; margin: 2px 0; }

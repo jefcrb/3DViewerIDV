@@ -16,8 +16,7 @@ export const SCENE_CONFIG = {
     dummyNames: {
         hunter: '_HUNTER',
         survivors: ['_SURVIVOR_1', '_SURVIVOR_2', '_SURVIVOR_3', '_SURVIVOR_4']
-    },
-    lightIntensityMultiplier: 0.3
+    }
 };
 
 export const DEFAULT_POSITIONS = {

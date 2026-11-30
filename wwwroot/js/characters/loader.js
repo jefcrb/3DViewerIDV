@@ -4,6 +4,7 @@ import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { TARGET_HEIGHT } from '../config.js';
 import { playIntro, stopTransition } from './transitions.js';
 import { applyMaterialSettings } from '../customization/materials.js';
+import { registry } from '../editor/registry.js';
 
 export const state = {
     loadedCharacters: {
@@ -14,7 +15,6 @@ export const state = {
 };
 
 const modelCache = new Map();
-let preloadComplete = false;
 
 export function disposeCharacterData(characterData) {
     if (!characterData || !characterData.model) return;
@@ -78,56 +78,6 @@ export async function loadCustomScales() {
     }
 }
 
-export async function preloadAllModels() {
-    if (preloadComplete) {
-        console.log('Models already preloaded');
-        return;
-    }
-
-    console.log('Starting model preload...');
-    const startTime = performance.now();
-
-    const loader = new GLTFLoader();
-    const directories = ['hunters', 'survivors'];
-    let totalLoaded = 0;
-    let totalFailed = 0;
-
-    for (const dir of directories) {
-        try {
-            const response = await fetch(`./${dir}/character_list.json`);
-            if (!response.ok) {
-                console.warn(`No character_list.json found in ${dir}, skipping preload for this directory`);
-                continue;
-            }
-
-            const characterList = await response.json();
-
-            for (const characterName of characterList) {
-                const url = `./${dir}/${characterName}/${characterName}.gltf`;
-
-                try {
-                    const gltf = await new Promise((resolve, reject) => {
-                        loader.load(url, resolve, undefined, reject);
-                    });
-
-                    modelCache.set(url, gltf);
-                    totalLoaded++;
-                    console.log(`Cached: ${characterName} (${totalLoaded} loaded)`);
-                } catch (error) {
-                    console.warn(`Failed to preload ${characterName}:`, error.message);
-                    totalFailed++;
-                }
-            }
-        } catch (error) {
-            console.warn(`Failed to load character list for ${dir}:`, error);
-        }
-    }
-
-    const elapsed = ((performance.now() - startTime) / 1000).toFixed(2);
-    console.log(`Model preload complete: ${totalLoaded} models cached, ${totalFailed} failed in ${elapsed}s`);
-    preloadComplete = true;
-}
-
 function processAndAddModel(gltf, scene, url, name, transform, type, index, options) {
     const model = SkeletonUtils.clone(gltf.scene);
 
@@ -173,21 +123,13 @@ function processAndAddModel(gltf, scene, url, name, transform, type, index, opti
             console.log(`Normalized ${name}: height=${height.toFixed(2)}, base=${baseScale.toFixed(2)}, dummy scale=(${transform.scale.x.toFixed(2)}, ${transform.scale.y.toFixed(2)}, ${transform.scale.z.toFixed(2)})`);
         }
 
-        model.position.copy(transform.position);
-        model.rotation.copy(transform.rotation);
-
         const folderName = url.split('/').filter(Boolean).slice(-2, -1)[0];
-        if (state.customScales) {
-            const customData = state.customScales[folderName] || state.customScales[name];
-            if (customData && customData.yOffset) {
-                model.position.y += customData.yOffset;
-                console.log(`Applied Y-offset for ${folderName}: ${customData.yOffset}`);
-            }
-            if (customData && typeof customData.rotationY === 'number') {
-                model.rotation.y += customData.rotationY;
-                console.log(`Applied Y-rotation for ${folderName}: ${customData.rotationY}`);
-            }
-        }
+        const customData = state.customScales?.[folderName] || state.customScales?.[name];
+        model.userData.slotOffset = {
+            y: customData?.yOffset || 0,
+            rotationY: typeof customData?.rotationY === 'number' ? customData.rotationY : 0
+        };
+        applySlotTransform(model, transform);
 
         requestAnimationFrame(() => {
             applyMaterialSettings(model);
@@ -204,6 +146,10 @@ function processAndAddModel(gltf, scene, url, name, transform, type, index, opti
             }
 
             requestAnimationFrame(() => {
+                if (getSlotRequest(type, index) !== options.req) {
+                    console.log(`Dropped superseded load of ${type} ${name}`);
+                    return;
+                }
                 if (type === 'survivor' && index >= 0 && index < 4) {
                     if (state.loadedCharacters.survivors[index]) {
                         disposeCharacterData(state.loadedCharacters.survivors[index]);
@@ -216,6 +162,7 @@ function processAndAddModel(gltf, scene, url, name, transform, type, index, opti
                     }
                 }
 
+                registry.applyEnvironmentIntensity(model);
                 scene.add(model);
 
                 playIntro(model);
@@ -237,7 +184,50 @@ function processAndAddModel(gltf, scene, url, name, transform, type, index, opti
     });
 }
 
+// Poses a character at a slot transform ({position, rotation, scale} as Vector3/Euler or arrays,
+// any may be omitted). Per-model corrections from custom_scales.json (baseScale, yOffset,
+// rotationY) are layered on top, so slot edits and slot animations keep them.
+export function applySlotTransform(model, { position, rotation, scale } = {}) {
+    const off = model.userData.slotOffset || { y: 0, rotationY: 0 };
+    const arr = v => Array.isArray(v) ? v : [v.x, v.y, v.z];
+    if (position) {
+        const p = arr(position);
+        model.position.set(p[0], p[1] + off.y, p[2]);
+    }
+    if (rotation) {
+        const r = arr(rotation);
+        model.rotation.set(r[0], r[1] + off.rotationY, r[2]);
+    }
+    if (scale) {
+        const s = arr(scale);
+        const base = model.userData.baseScale ?? 1;
+        model.scale.set(base * s[0], base * s[1], base * s[2]);
+    }
+}
+
+// Latest load request per slot. A load that finishes after the slot was re-picked or cleared
+// is discarded, otherwise a slow model could replace (or outlive) the current pick.
+let requestCounter = 0;
+const slotRequests = { hunter: 0, survivors: [0, 0, 0, 0] };
+
+function getSlotRequest(type, index) {
+    return type === 'hunter' ? slotRequests.hunter : slotRequests.survivors[index];
+}
+
+function setSlotRequest(type, index, req) {
+    if (type === 'hunter') slotRequests.hunter = req;
+    else if (index >= 0 && index < 4) slotRequests.survivors[index] = req;
+}
+
+export function invalidateSlot(type, index = -1) {
+    setSlotRequest(type, index, ++requestCounter);
+}
+
 export function loadCharacterModel(scene, url, name, transform, type, index, options = {}) {
+    const req = ++requestCounter;
+    setSlotRequest(type, index, req);
+    options = { ...options, req };
+
     if (modelCache.has(url)) {
         console.log(`Loading ${type}: ${name} from cache (instant)`);
         const cachedGltf = modelCache.get(url);

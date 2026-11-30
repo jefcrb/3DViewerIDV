@@ -72,18 +72,19 @@ export function listKnownEvents() {
     return [...STANDARD_EVENTS, ...userEvents];
 }
 
-export function fire(eventName, detail = {}) {
+// opts.force plays matching animations even in editor mode (used by the "Test trigger" control).
+export function fire(eventName, detail = {}, opts = {}) {
     console.log(`[trigger] ${eventName}`, detail);
     bus.dispatchEvent(new CustomEvent(eventName, { detail }));
     bus.dispatchEvent(new CustomEvent('any', { detail: { eventName, ...detail } }));
 
-    if (!firingAllowed) return;
+    if (!firingAllowed && !opts.force) return;
 
     for (const seq of sequencer.listSequences()) {
         if (Array.isArray(seq.triggers) && seq.triggers.includes(eventName)) {
             sequencer.play(seq.id, { iterationCount: seq.loop ? Infinity : 1 });
         }
-        if (seq.loop && Array.isArray(seq.stopTriggers) && seq.stopTriggers.includes(eventName)) {
+        if (Array.isArray(seq.stopTriggers) && seq.stopTriggers.includes(eventName)) {
             sequencer.stop(seq.id);
         }
     }
@@ -97,6 +98,11 @@ export function fire(eventName, detail = {}) {
             clipManager.stop(clip.name);
         }
     }
+}
+
+// Rehearse a trigger from the editor without the host app.
+export function testFire(eventName) {
+    fire(eventName, { test: true }, { force: true });
 }
 
 // Bypasses firingAllowed so the Animations panel's Play button works in editor mode.

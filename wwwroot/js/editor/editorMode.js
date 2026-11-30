@@ -4,10 +4,10 @@ import { registry } from './registry.js';
 import { renderLightsPanel } from './lightsPanel.js';
 import { renderSlotsPanel } from './slotsPanel.js';
 import { renderCameraPanel } from './cameraPanel.js';
-import { renderAnimationsPanel, serializeCleanRegistry, isPreviewSerializeInProgress } from './animationsPanel.js';
+import { renderAnimationsPanel, serializeCleanRegistry, isPreviewSerializeInProgress, consumeGizmoEdit } from './animationsPanel.js';
 import { renderWorldPanel } from './worldPanel.js';
 import { renderAssetsPanel } from './assetsPanel.js';
-import { saveSettings } from '../storage/settingsStorage.js';
+import { saveSettings, getLastLoaded } from '../storage/settingsStorage.js';
 import { sequencer } from '../animation/sequencer.js';
 import { clipManager } from '../animation/clips.js';
 import { setFiringAllowed } from '../animation/triggers.js';
@@ -15,6 +15,8 @@ import { initLightHelpers, setHelpersVisible } from './lightHelpers.js';
 import { t, toggleLanguage } from '../i18n.js';
 import { PLUGIN_VERSION } from '../config.js';
 import { effectiveColor } from './colorBinding.js';
+import { replayLiveTriggers } from '../characters/api.js';
+import { applyRegistrySlotsToCharacterPositions } from '../scene/loader.js';
 
 let mode = 'live';
 let editorCamera = null;
@@ -28,6 +30,9 @@ let scene = null;
 
 let autoSaveTimer = null;
 const AUTO_SAVE_DELAY = 600;
+// Serialized editor state as last written (or as loaded from disk). Saves that match it are skipped,
+// so merely opening the editor or switching modes never rewrites settings.json.
+let lastSavedJson = null;
 
 export function getMode() {
     return mode;
@@ -63,6 +68,13 @@ export async function setMode(next) {
 
     // Editor mode pauses auto-trigger firing so authoring doesn't get overwritten.
     setFiringAllowed(!isEditor);
+    if (isEditor) {
+        // Stopped sequences freeze where they were; show the saved rest pose instead.
+        registry.restoreRestPose();
+        applyRegistrySlotsToCharacterPositions(registry);
+    } else {
+        replayLiveTriggers();
+    }
 }
 
 function detachGizmo() {
@@ -170,7 +182,7 @@ function ensureSlotProxy(slotId) {
 function refreshSlotProxies() {
     for (const slot of registry.listSlots()) {
         const proxy = proxyByKey.get(`slot:${slot.id}`);
-        if (proxy) {
+        if (proxy && !proxy.userData.previewPose) {
             proxy.position.set(...slot.position);
             proxy.rotation.set(...slot.rotation);
             proxy.scale.set(slot.scale[0], slot.scale[1], slot.scale[2]);
@@ -192,12 +204,59 @@ function disposeSlotProxies(removedId) {
     }
 }
 
+// Values the gizmo just changed, keyed like sequencer snapshot fields, for animation editing.
+function gizmoEditValues() {
+    const id = selectedTargetId;
+    const vec = v => [v.x, v.y, v.z];
+    const rot = r => [r.x, r.y, r.z];
+    if (id === 'liveCamera') {
+        return ['liveCamera', { position: vec(liveCamera.position), rotation: rot(liveCamera.rotation) }];
+    }
+    if (id.startsWith('light-target:')) {
+        const lid = id.slice('light-target:'.length);
+        const target = registry.getLight(lid)?.threeObject?.target;
+        return target ? [`light:${lid}`, { target: vec(target.position) }] : null;
+    }
+    if (id.startsWith('light:')) {
+        const light = registry.getLight(id.slice('light:'.length))?.threeObject;
+        return light ? [id, { position: vec(light.position) }] : null;
+    }
+    if (id.startsWith('slot:')) {
+        const proxy = proxyByKey.get(id);
+        return proxy ? [id, { position: vec(proxy.position), rotation: rot(proxy.rotation), scale: vec(proxy.scale) }] : null;
+    }
+    if (id.startsWith('asset:')) {
+        const root = registry.getAsset(id.slice('asset:'.length))?.root;
+        return root ? [id, { position: vec(root.position), rotation: rot(root.rotation), scale: vec(root.scale) }] : null;
+    }
+    return null;
+}
+
+function routeGizmoEditToAnimation() {
+    const edit = gizmoEditValues();
+    if (!edit || !consumeGizmoEdit(edit[0], edit[1])) return false;
+    cameraHelper && cameraHelper.update();
+    return true;
+}
+
+// Places a slot's gizmo proxy at a keyframe pose while it is previewed (null = back to rest).
+export function poseSlotProxy(slotId, vals) {
+    const proxy = ensureSlotProxy(slotId);
+    if (!proxy) return;
+    proxy.userData.previewPose = !!vals;
+    if (!vals) return;
+    if (vals.position) proxy.position.set(...vals.position);
+    if (vals.rotation) proxy.rotation.set(...vals.rotation);
+    if (vals.scale) proxy.scale.set(...vals.scale);
+}
+
 function wireGizmoTransforms() {
     // 'objectChange' fires ONLY when the attached object is modified by the gizmo itself.
     // Using plain 'change' would also fire when sampleAt/playback moves the object externally,
     // causing the scrub-bar write-back to overwrite selected keyframes with interpolated values.
     transformControls.addEventListener('objectChange', () => {
         if (!selectedTargetId) return;
+        if (routeGizmoEditToAnimation()) return;
         if (selectedTargetId === 'liveCamera') {
             registry.updateLiveCamera({
                 position: [liveCamera.position.x, liveCamera.position.y, liveCamera.position.z],
@@ -359,6 +418,7 @@ function buildHeader(panel) {
             <button id="gizmoDetach" class="gizmo-btn" title="${t('header.deselectTitle')}">×</button>
             <button id="saveAllBtn" title="${t('header.saveTitle')}">${t('header.save')}</button>
         </div>
+        <span id="saveStatus" data-state="saved"></span>
     `;
     panel.appendChild(header);
 
@@ -366,7 +426,7 @@ function buildHeader(panel) {
     header.querySelector('#gizmoRotate').onclick = () => setGizmoMode('rotate');
     header.querySelector('#gizmoScale').onclick = () => setGizmoMode('scale');
     header.querySelector('#gizmoDetach').onclick = () => detachGizmo();
-    header.querySelector('#saveAllBtn').onclick = () => saveEditorState();
+    header.querySelector('#saveAllBtn').onclick = () => saveEditorState({ force: true });
 }
 
 function wireTopActions() {
@@ -412,16 +472,51 @@ function buildTabs(panel) {
     });
 }
 
-async function saveEditorState(opts = {}) {
+function serializeEditorState() {
     // Use the clean serializer so an active keyframe preview doesn't bake itself into the
     // static registry values.
-    const editor = {
+    return {
         ...serializeCleanRegistry(),
         sequences: sequencer.serialize(),
         clips: clipManager.serialize()
     };
-    await saveSettings({ editor });
-    if (!opts.silent) console.log('Editor state saved');
+}
+
+function setSaveStatus(state) {
+    const el = document.getElementById('saveStatus');
+    if (!el) return;
+    el.dataset.state = state;
+    el.textContent = t(`header.status.${state}`);
+}
+
+async function saveEditorState(opts = {}) {
+    const editor = serializeEditorState();
+    const json = JSON.stringify(editor);
+    if (!opts.force && json === lastSavedJson) return;
+    setSaveStatus('saving');
+    const ok = await saveSettings({ editor });
+    if (ok) lastSavedJson = json;
+    setSaveStatus(ok ? 'saved' : 'error');
+}
+
+// Opens the editor view where the broadcast camera is, orbiting around what it looks at.
+function matchEditorCameraToLive() {
+    editorCamera.position.copy(liveCamera.position);
+    editorCamera.quaternion.copy(liveCamera.quaternion);
+    editorCamera.fov = liveCamera.fov;
+    editorCamera.updateProjectionMatrix();
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(liveCamera.quaternion);
+    let distance = 10;
+    const hunter = registry.getSlot('hunter');
+    if (hunter) {
+        const along = new THREE.Vector3(...hunter.position).sub(liveCamera.position).dot(forward);
+        if (along > 0.5) distance = along;
+    }
+    orbitControls.target.copy(liveCamera.position).addScaledVector(forward, distance);
+    // Step back a little so the live camera's frustum helper frames the shot instead of
+    // slicing through the middle of the view.
+    editorCamera.position.addScaledVector(forward, -distance * 0.3);
+    orbitControls.update();
 }
 
 export async function initEditor({ scene: sceneRef, editorCamera: ec, liveCamera: lc, orbitControls: oc, cameraHelper: ch, canvas }) {
@@ -510,5 +605,11 @@ export async function initEditor({ scene: sceneRef, editorCamera: ec, liveCamera
         if (e.key === 'Escape') detachGizmo();
     });
 
+    matchEditorCameraToLive();
     await setMode('editor');
+    // Baseline is the file as loaded: assets/clips finish loading after this point, and they
+    // would otherwise make the first autosave look like a change.
+    const loaded = getLastLoaded()?.editor;
+    lastSavedJson = JSON.stringify(loaded ?? serializeEditorState());
+    setSaveStatus('saved');
 }

@@ -25,7 +25,7 @@ import {
     applyRegistrySlotsToCharacterPositions,
     state as sceneState
 } from './scene/loader.js';
-import { loadCustomScales, preloadAllModels, state as characterState } from './characters/loader.js';
+import { loadCustomScales, state as characterState } from './characters/loader.js';
 import { setTransitionConfig } from './characters/transitions.js';
 import { setupCharacterAPI, fireSceneLoaded } from './characters/api.js';
 import { loadSettings } from './storage/settingsStorage.js';
@@ -68,8 +68,14 @@ function animate(currentTime) {
         if (survivor?.mixer) survivor.mixer.update(delta);
     });
 
-    sequencer.update(currentTime / 1000);
-    clipManager.update(delta);
+    // A bad keyframe or clip must not take the whole render loop (and the broadcast) down.
+    try {
+        sequencer.update(currentTime / 1000);
+        clipManager.update(delta);
+    } catch (err) {
+        if (!animate.reportedError) console.error('Animation update failed:', err);
+        animate.reportedError = true;
+    }
 
     if (editorControls && editorControls.enabled) {
         editorControls.update();
@@ -201,11 +207,7 @@ function animate(currentTime) {
             setupFeedbackTab();
         }
 
-        preloadAllModels().catch(err => {
-            console.warn('Model preload encountered errors:', err);
-        });
-
-        animate();
+        requestAnimationFrame(animate);
 
         requestAnimationFrame(() => fireSceneLoaded());
 

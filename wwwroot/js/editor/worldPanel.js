@@ -1,5 +1,5 @@
 import { registry } from './registry.js';
-import { SHADOW_MAP_TYPES, TONE_MAPPING_TYPES, SKYBOX_MAPPINGS } from './registry.js';
+import { SHADOW_MAP_TYPES, TONE_MAPPING_TYPES, SKYBOX_MAPPINGS, ENVIRONMENT_MODES } from './registry.js';
 import { t } from '../i18n.js';
 import { bindingSelectHtml, effectiveColor } from './colorBinding.js';
 import { onTeamColorsChange } from '../state/teamColors.js';
@@ -188,11 +188,11 @@ export function renderWorldPanel() {
                     <span id="worldShadowRadiusValue">${w.shadowRadius.toFixed(1)}</span>
                 </label>
                 <label class="slider-row">${t('world.dirBounds')}
-                    <input type="range" id="worldDirShadowBounds" min="5" max="60" step="1" value="${w.directionalShadowBounds}">
+                    <input type="range" id="worldDirShadowBounds" min="5" max="200" step="1" value="${w.directionalShadowBounds}">
                     <span id="worldDirShadowBoundsValue">${w.directionalShadowBounds.toFixed(0)}</span>
                 </label>
                 <label class="slider-row">${t('world.dirFar')}
-                    <input type="range" id="worldDirShadowFar" min="20" max="200" step="5" value="${w.directionalShadowFar}">
+                    <input type="range" id="worldDirShadowFar" min="20" max="500" step="5" value="${w.directionalShadowFar}">
                     <span id="worldDirShadowFarValue">${w.directionalShadowFar.toFixed(0)}</span>
                 </label>
             </div>
@@ -211,6 +211,23 @@ export function renderWorldPanel() {
                     <input type="range" id="worldToneExposure" min="0" max="4" step="0.01" value="${w.toneMappingExposure}">
                     <span id="worldToneExposureValue">${w.toneMappingExposure.toFixed(2)}</span>
                 </label>
+            </div>
+        </div>
+        <div class="editor-row">
+            <div class="row-head"><strong>${t('world.environment')}</strong></div>
+            <div class="row-body">
+                <label>${t('world.envSource')}
+                    <select id="worldEnvironment">
+                        ${ENVIRONMENT_MODES.map(name =>
+                            `<option value="${name}" ${name === w.environment ? 'selected' : ''}>${t('world.env' + name)}</option>`
+                        ).join('')}
+                    </select>
+                </label>
+                <label class="slider-row">${t('world.envIntensity')}
+                    <input type="range" id="worldEnvIntensity" min="0" max="3" step="0.01" value="${w.environmentIntensity}">
+                    <span id="worldEnvIntensityValue">${w.environmentIntensity.toFixed(2)}</span>
+                </label>
+                <div class="hint">${t('world.envHint')}</div>
             </div>
         </div>
         <div class="editor-row">
@@ -341,6 +358,16 @@ export function renderWorldPanel() {
 
     pane.querySelector('#worldToneMapping').onchange = (e) => {
         registry.updateWorld({ toneMapping: e.target.value });
+    };
+
+    pane.querySelector('#worldEnvironment').onchange = (e) => {
+        registry.updateWorld({ environment: e.target.value });
+    };
+    const envIntInput = pane.querySelector('#worldEnvIntensity');
+    const envIntLabel = pane.querySelector('#worldEnvIntensityValue');
+    envIntInput.oninput = () => {
+        envIntLabel.textContent = parseFloat(envIntInput.value).toFixed(2);
+        registry.updateWorld({ environmentIntensity: parseFloat(envIntInput.value) });
     };
 
     pane.querySelector('#worldCharFadeEnabled').onchange = (e) => {
