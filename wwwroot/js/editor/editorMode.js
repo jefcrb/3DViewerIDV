@@ -18,6 +18,7 @@ import { effectiveColor } from './colorBinding.js';
 import { replayLiveTriggers } from '../characters/api.js';
 import { applyRegistrySlotsToCharacterPositions } from '../scene/loader.js';
 import { resetHistory, recordState, rebaseState, stepBack, stepForward, canUndo, canRedo, onHistoryChange } from './history.js';
+import { state as characterState } from '../characters/loader.js';
 
 let mode = 'live';
 let editorCamera = null;
@@ -327,8 +328,125 @@ function setIfNotFocused(el, value) {
     } else if (el.type === 'color') {
         el.value = typeof value === 'string' ? value : '#ffffff';
     } else {
-        el.value = value;
+        el.value = el.type === 'number' ? roundForDisplay(value) : value;
     }
+}
+
+// Number fields show at most 3 decimals (gizmo drags produce values like 7.460871196, which
+// overflow the narrow fields). Precision below 0.001 units/degrees isn't visible anyway.
+function roundForDisplay(value) {
+    const n = Number(value);
+    return Number.isFinite(n) ? String(+n.toFixed(3)) : value;
+}
+
+function tidyNumberInputs(root) {
+    root.querySelectorAll?.('input[type="number"]').forEach(el => {
+        if (el === document.activeElement || !el.value) return;
+        const tidy = roundForDisplay(el.value);
+        if (tidy !== el.value) el.value = tidy;
+    });
+}
+
+// ---------- Viewport picking ----------
+
+const PICK_RADIUS_PX = 18;   // lights / live camera: click near their icon
+const CLICK_SLOP_PX = 4;     // more movement than this is an orbit drag, not a click
+const _pickRay = new THREE.Raycaster();
+const _v = new THREE.Vector3();
+
+function screenPos(world, rect) {
+    const p = world.clone().project(editorCamera);
+    return { x: (p.x + 1) / 2 * rect.width, y: (1 - p.y) / 2 * rect.height, visible: p.z > -1 && p.z < 1 };
+}
+
+// Lights and the live camera are tiny line helpers, so pick them by screen distance; characters
+// and assets by raycasting their meshes. Order: lights, meshes, live camera. Returns a
+// selectTarget key or null.
+function pickTargetAt(canvas, clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const px = clientX - rect.left, py = clientY - rect.top;
+
+    let best = null, bestDist = PICK_RADIUS_PX;
+    const consider = (key, world) => {
+        const s = screenPos(world, rect);
+        if (!s.visible) return;
+        const d = Math.hypot(s.x - px, s.y - py);
+        if (d < bestDist) { best = key; bestDist = d; }
+    };
+    for (const spec of registry.listLights()) {
+        const light = registry.getLight(spec.id)?.threeObject;
+        if (!light || light.isAmbientLight) continue;
+        consider(`light:${spec.id}`, light.getWorldPosition(_v));
+    }
+    if (best) return best;
+
+    const candidates = [];
+    const owner = new Map();
+    const hunter = characterState.loadedCharacters.hunter;
+    const slotForRole = role => registry.listSlots().find(s => s.role === role)?.id;
+    if (hunter?.model) { candidates.push(hunter.model); owner.set(hunter.model, `slot:${slotForRole('hunter')}`); }
+    characterState.loadedCharacters.survivors.forEach((c, i) => {
+        if (c?.model) { candidates.push(c.model); owner.set(c.model, `slot:${slotForRole(`survivor_${i + 1}`)}`); }
+    });
+    for (const spec of registry.listAssets()) {
+        const root = registry.getAsset(spec.id)?.root;
+        if (root) { candidates.push(root); owner.set(root, `asset:${spec.id}`); }
+    }
+    _pickRay.setFromCamera(new THREE.Vector2(px / rect.width * 2 - 1, -(py / rect.height) * 2 + 1), editorCamera);
+    for (const hit of _pickRay.intersectObjects(candidates, true)) {
+        if (!hit.object.visible) continue;
+        for (let o = hit.object; o; o = o.parent) {
+            const key = owner.get(o);
+            if (key && !key.endsWith(':undefined')) return key;
+        }
+    }
+    // Last: the live camera icon. The editor opens just behind the live camera, so its icon
+    // sits in the middle of the view and must not win over the characters in front of it.
+    consider('liveCamera', liveCamera.getWorldPosition(_v));
+    return best;
+}
+
+const TAB_FOR_TARGET = { light: 'lights', slot: 'slots', asset: 'assets', liveCamera: 'cameras' };
+
+function revealInPanel(key) {
+    // Don't yank the user out of animation authoring.
+    if (document.querySelector('.tab-btn.active')?.dataset.tab === 'animations') return;
+    const tab = TAB_FOR_TARGET[key === 'liveCamera' ? 'liveCamera' : key.slice(0, key.indexOf(':'))];
+    document.querySelector(`.tab-btn[data-tab="${tab}"]`)?.click();
+}
+
+function wireViewportPicking(canvas) {
+    let down = null;
+    canvas.addEventListener('pointerdown', (e) => {
+        down = e.button === 0 ? { x: e.clientX, y: e.clientY, onGizmo: !!transformControls?.axis } : null;
+    });
+    canvas.addEventListener('pointerup', (e) => {
+        const start = down;
+        down = null;
+        if (!start || mode !== 'editor' || e.button !== 0 || start.onGizmo) return;
+        if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > CLICK_SLOP_PX) return;
+        const key = pickTargetAt(canvas, e.clientX, e.clientY);
+        if (key) {
+            selectTarget(key);
+            revealInPanel(key);
+        } else {
+            detachGizmo();
+        }
+    });
+}
+
+// F: frame the selected object, keeping the current viewing direction.
+function focusSelected() {
+    const obj = transformControls?.object;
+    if (!obj) return;
+    const box = new THREE.Box3().setFromObject(obj);
+    const center = box.isEmpty() ? obj.getWorldPosition(new THREE.Vector3()) : box.getCenter(new THREE.Vector3());
+    const size = box.isEmpty() ? 1 : box.getSize(new THREE.Vector3()).length();
+    const dir = editorCamera.position.clone().sub(orbitControls.target).normalize();
+    const distance = Math.max(size * 1.5, 3);
+    orbitControls.target.copy(center);
+    editorCamera.position.copy(center).addScaledVector(dir, distance);
+    orbitControls.update();
 }
 
 function syncPanelInputs(detail) {
@@ -695,7 +813,13 @@ export async function initEditor({ scene: sceneRef, editorCamera: ec, liveCamera
         if (e.key === 'e') setGizmoMode('rotate');
         if (e.key === 'r') setGizmoMode('scale');
         if (e.key === 'Escape') detachGizmo();
+        if (e.key === 'f' || e.key === 'F') focusSelected();
     });
+
+    wireViewportPicking(canvas);
+    const panelEl = document.getElementById('editorPanel');
+    tidyNumberInputs(panelEl);
+    new MutationObserver(() => tidyNumberInputs(panelEl)).observe(panelEl, { childList: true, subtree: true });
 
     matchEditorCameraToLive();
     await setMode('editor');

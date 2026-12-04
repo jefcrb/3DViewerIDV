@@ -560,6 +560,8 @@ class Sequencer extends EventTarget {
             loop,
             // Loops only: what happens when a one-shot on the same object interrupts it.
             onInterrupt: spec.onInterrupt === 'stop' ? 'stop' : 'resume',
+            // One-shots only: 'seq:<id>' or 'clip:<name>' to start when this one finishes.
+            chainTo: typeof spec.chainTo === 'string' && spec.chainTo ? spec.chainTo : null,
             blendBack: Number.isFinite(spec.blendBack) && spec.blendBack >= 0 ? spec.blendBack : DEFAULT_BLEND_BACK,
             triggers,
             stopTriggers,
@@ -1169,7 +1171,7 @@ class Sequencer extends EventTarget {
                 this._tickSequence(seq, 0, runner);
                 if (runner.iterationCount !== Infinity) {
                     this.active.delete(id);
-                    this._emit('seq:stop', { id });
+                    this._emit('seq:stop', { id, reason: 'finished' });
                     this._resumeAfter(seq, 0, seconds);
                 }
                 continue;
@@ -1181,7 +1183,7 @@ class Sequencer extends EventTarget {
             if (runner.iterationCount !== Infinity && iterations >= runner.iterationCount) {
                 this.active.delete(id);
                 this._tickSequence(seq, duration, runner);
-                this._emit('seq:stop', { id });
+                this._emit('seq:stop', { id, reason: 'finished' });
                 this._resumeAfter(seq, duration, seconds);
                 continue;
             }
@@ -1245,6 +1247,7 @@ class Sequencer extends EventTarget {
             name: s.name,
             loop: !!s.loop,
             onInterrupt: s.onInterrupt || 'resume',
+            chainTo: s.chainTo || null,
             blendBack: s.blendBack ?? DEFAULT_BLEND_BACK,
             triggers: [...s.triggers],
             stopTriggers: [...(s.stopTriggers || [])],

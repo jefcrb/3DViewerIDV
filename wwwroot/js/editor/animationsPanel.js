@@ -1921,6 +1921,36 @@ function compatibleTargets(target) {
     return availableTargets().filter(t => t.startsWith(prefix));
 }
 
+// "Then play" choices: other sequences and built-in clips. A chain pointing at something that
+// no longer exists is kept visible so it can be noticed and changed.
+function chainOptions(spec) {
+    const cur = spec.chainTo || '';
+    const seqs = sequencer.listSequences().filter(s => s.id !== spec.id);
+    const clips = clipManager.listClips();
+    const known = new Set([...seqs.map(s => `seq:${s.id}`), ...clips.map(c => `clip:${c.name}`)]);
+    const opt = (value, label) => `<option value="${value}" ${value === cur ? 'selected' : ''}>${label}</option>`;
+    return [
+        opt('', t('animations.thenNothing')),
+        cur && !known.has(cur) ? opt(cur, `⚠ ${t('animations.chainMissing')}`) : '',
+        seqs.length ? `<optgroup label="${t('animations.chainSequences')}">${seqs.map(s => opt(`seq:${s.id}`, s.name)).join('')}</optgroup>` : '',
+        clips.length ? `<optgroup label="${t('animations.chainClips')}">${clips.map(c => opt(`clip:${c.name}`, c.name)).join('')}</optgroup>` : ''
+    ].join('');
+}
+
+function targetExists(target) {
+    if (target === 'liveCamera') return true;
+    const id = target.slice(target.indexOf(':') + 1);
+    if (target.startsWith('light:')) return !!registry.getLight(id);
+    if (target.startsWith('slot:')) return !!registry.getSlot(id);
+    if (target.startsWith('asset:')) return !!registry.getAsset(id);
+    return false;
+}
+
+// Deleting a light/slot/asset can orphan sequences; refresh so their warning shows.
+for (const ev of ['lights:remove', 'slots:remove', 'assets:remove', 'lights:add', 'slots:add', 'assets:add']) {
+    registry.addEventListener(ev, () => renderAnimationsPanel());
+}
+
 function targetSection(seq) {
     const target = seq.targets[0];
     const hasKeyframes = seq.keyframes.length > 0;
@@ -1972,12 +2002,15 @@ function sequenceRow(spec) {
     const lastT = spec.keyframes.length > 0 ? Math.max(...spec.keyframes.map(k => k.t)) : -1;
     const defaultNewT = (lastT + 1).toFixed(2);
     const targetSummary = spec.targets[0] ? targetLabel(spec.targets[0]) : 'no target';
+    // The light/slot/asset this sequence animates was deleted: it now silently does nothing.
+    const orphanNote = spec.targets[0] && !targetExists(spec.targets[0])
+        ? `<div class="seq-orphan-note">⚠ ${t('animations.targetMissing')}</div>` : '';
 
     const pillsHtml = (list) => list.length === 0
         ? `<span class="muted">${t('animations.none')}</span>`
         : list.map(s => `<span class="trigger-mini">${eventLabel(s)}</span>`).join('');
 
-    const triggerPills = (kind, current) => triggerGridHtml(kind, current);
+    const triggerPills = (kind, current) => triggerGridHtml(kind, current, `seq:${spec.id}`);
 
     row.innerHTML = `
         <div class="row-head">
@@ -1990,6 +2023,7 @@ function sequenceRow(spec) {
         </div>
         ${isExpanded ? `
         <div class="row-body">
+            ${orphanNote}
             ${targetSection(spec)}
 
             <label class="loop-row">
@@ -2009,6 +2043,11 @@ function sequenceRow(spec) {
                     <input type="number" class="blend-input" min="0" max="5" step="0.1" value="${(spec.blendBack ?? 0).toFixed(1)}"> s
                 </label>` : ''}
             </div>` : ''}
+
+            ${isLoop ? '' : `
+            <label class="chain-row">${t('animations.thenPlay')}
+                <select class="chain-select">${chainOptions(spec)}</select>
+            </label>`}
 
             <label>${isLoop ? t('animations.startTriggers') : t('animations.triggers')}</label>
             <div class="trigger-list" data-kind="triggers">
@@ -2033,6 +2072,7 @@ function sequenceRow(spec) {
         <div class="seq-summary">
             <div class="seq-target-line">
                 ${targetSummary}${isLoop ? ` <span class="seq-loop-tag">${t('animations.loopTag')}</span>` : ''}
+                ${orphanNote}
             </div>
             <div class="seq-trigger-line">
                 <span class="seq-trigger-label">${(isLoop ? t('animations.start') : t('animations.on'))}:</span>
@@ -2123,6 +2163,8 @@ function sequenceRow(spec) {
         sequencer.updateSequence(spec.id, { loop: e.target.checked });
         renderAnimationsPanel();
     };
+    const chainSel = row.querySelector('.chain-select');
+    if (chainSel) chainSel.onchange = (e) => sequencer.updateSequence(spec.id, { chainTo: e.target.value || null });
     const interruptSel = row.querySelector('.interrupt-select');
     if (interruptSel) interruptSel.onchange = (e) => {
         sequencer.updateSequence(spec.id, { onInterrupt: e.target.value });
@@ -2155,8 +2197,8 @@ function sequenceRow(spec) {
 
 const ICON_CLIP = '🎞';
 
-function clipTriggerPills(kind, current, events) {
-    return triggerGridHtml(kind, current);
+function clipTriggerPills(kind, current, clipName) {
+    return triggerGridHtml(kind, current, `clip:${clipName}`);
 }
 
 function clipRow(clip) {
@@ -2200,13 +2242,13 @@ function clipRow(clip) {
 
             <label>${cfg.loop ? t('clips.startTriggers') : t('clips.triggers')}</label>
             <div class="trigger-list" data-kind="triggers">
-                ${clipTriggerPills('triggers', cfg.triggers || [], events)}
+                ${clipTriggerPills('triggers', cfg.triggers || [], clip.name)}
             </div>
 
             ${cfg.loop ? `
             <label>${t('clips.stopTriggers')}</label>
             <div class="trigger-list" data-kind="stopTriggers">
-                ${clipTriggerPills('stopTriggers', cfg.stopTriggers || [], events)}
+                ${clipTriggerPills('stopTriggers', cfg.stopTriggers || [], clip.name)}
             </div>` : ''}
         </div>`
         : `

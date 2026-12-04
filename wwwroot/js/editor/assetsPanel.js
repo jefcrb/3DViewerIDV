@@ -12,8 +12,8 @@ const DEG2RAD = Math.PI / 180;
 const expandedAssets = new Set();
 const expandedAssetClips = new Set();
 
-function triggerPills(kind, current, events) {
-    return triggerGridHtml(kind, current);
+function triggerPills(kind, current, clipName) {
+    return triggerGridHtml(kind, current, `clip:${clipName}`);
 }
 
 function clipBlock(clip) {
@@ -48,12 +48,12 @@ function clipBlock(clip) {
                 </label>
                 <label>${cfg.loop ? t('clips.startTriggers') : t('clips.triggers')}</label>
                 <div class="trigger-list" data-kind="triggers">
-                    ${triggerPills('triggers', cfg.triggers || [], events)}
+                    ${triggerPills('triggers', cfg.triggers || [], clip.name)}
                 </div>
                 ${cfg.loop ? `
                 <label>${t('clips.stopTriggers')}</label>
                 <div class="trigger-list" data-kind="stopTriggers">
-                    ${triggerPills('stopTriggers', cfg.stopTriggers || [], events)}
+                    ${triggerPills('stopTriggers', cfg.stopTriggers || [], clip.name)}
                 </div>` : ''}
             </div>` : `
             <div class="asset-clip-summary">

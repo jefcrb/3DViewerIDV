@@ -116,6 +116,21 @@ export function fire(eventName, detail = {}, opts = {}) {
     }
 }
 
+// Chaining: when a one-shot sequence finishes on its own (not stopped/interrupted), start the
+// sequence or clip it points at. Works in the editor too, so chains can be previewed.
+sequencer.addEventListener('seq:stop', (e) => {
+    if (e.detail?.reason !== 'finished') return;
+    const seq = sequencer.getSequence(e.detail.id);
+    const next = seq && !seq.loop ? seq.chainTo : null;
+    if (!next) return;
+    if (next.startsWith('seq:')) {
+        const target = sequencer.getSequence(next.slice(4));
+        if (target) sequencer.play(target.id, { iterationCount: target.loop ? Infinity : 1 });
+    } else if (next.startsWith('clip:')) {
+        clipManager.play(next.slice(5));
+    }
+});
+
 // Rehearse a trigger from the editor without the host app.
 export function testFire(eventName) {
     fire(eventName, { test: true }, { force: true });

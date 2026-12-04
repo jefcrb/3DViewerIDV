@@ -92,6 +92,7 @@ const WORLD_DEFAULTS = {
     fogEnabled: false,
     fogType: 'Linear',
     fogColor: '#b9b4c4',
+    fogMatchSkybox: true, // use the skybox colour so fogged geometry blends into the sky
     fogNear: 20,
     fogFar: 150,
     fogDensity: 0.01,
@@ -943,7 +944,9 @@ class Registry extends EventTarget {
             this.scene.fog = null;
             return;
         }
-        const color = hexToInt(w.fogColor);
+        const color = hexToInt(w.fogMatchSkybox
+            ? (resolveColor(w.backgroundColor, w.backgroundColorBinding) || w.fogColor)
+            : w.fogColor);
         if (w.fogType === 'Exponential') {
             // Reuse the fog object while its type stays the same: swapping it recompiles shaders.
             if (!this.scene.fog?.isFogExp2) this.scene.fog = new THREE.FogExp2(color, w.fogDensity);

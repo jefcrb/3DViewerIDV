@@ -249,7 +249,8 @@ export function renderWorldPanel() {
                         <option value="Exponential" ${w.fogType === 'Exponential' ? 'selected' : ''}>${t('world.fogExponential')}</option>
                     </select>
                 </label>
-                <label>${t('world.fogColor')} <input type="color" id="worldFogColor" value="${w.fogColor}"></label>
+                <label><input type="checkbox" id="worldFogMatchSkybox" ${w.fogMatchSkybox ? 'checked' : ''}> ${t('world.fogMatchSkybox')}</label>
+                ${w.fogMatchSkybox ? '' : `<label>${t('world.fogColor')} <input type="color" id="worldFogColor" value="${w.fogColor}"></label>`}
                 ${w.fogType === 'Exponential' ? `
                 <label class="slider-row">${t('world.fogDensity')}
                     <input type="range" id="worldFogDensity" min="0" max="0.1" step="0.001" value="${w.fogDensity}">
@@ -415,6 +416,11 @@ export function renderWorldPanel() {
     const fogType = pane.querySelector('#worldFogType');
     if (fogType) fogType.onchange = (e) => {
         registry.updateWorld({ fogType: e.target.value });
+        renderWorldPanel();
+    };
+    const fogMatch = pane.querySelector('#worldFogMatchSkybox');
+    if (fogMatch) fogMatch.onchange = (e) => {
+        registry.updateWorld({ fogMatchSkybox: e.target.checked });
         renderWorldPanel();
     };
     const fogColor = pane.querySelector('#worldFogColor');
