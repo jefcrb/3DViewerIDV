@@ -230,26 +230,29 @@ function setupFeedbackTab() {
     if (!tab) return;
 
     document.getElementById('feedbackSummary').textContent = t('feedback.summary');
+    document.getElementById('feedbackWechatLabel').textContent = t('feedback.wechat');
     document.getElementById('feedbackDiscordLabel').textContent = t('feedback.discord');
     document.getElementById('feedbackGithubLink').textContent = t('feedback.github');
 
-    const userCode = document.getElementById('feedbackDiscordUser');
-    userCode.title = t('feedback.copyTitle');
+    // Click a username to copy it.
+    for (const [userId, copiedId] of [['feedbackWechatUser', 'feedbackWechatCopied'], ['feedbackDiscordUser', 'feedbackCopied']]) {
+        const userCode = document.getElementById(userId);
+        userCode.title = t('feedback.copyTitle');
+        const copied = document.getElementById(copiedId);
+        copied.textContent = t('feedback.copied');
 
-    const copied = document.getElementById('feedbackCopied');
-    copied.textContent = t('feedback.copied');
-
-    let copiedTimeout = null;
-    userCode.addEventListener('click', async () => {
-        try {
-            await navigator.clipboard.writeText(userCode.textContent);
-            copied.classList.add('show');
-            clearTimeout(copiedTimeout);
-            copiedTimeout = setTimeout(() => copied.classList.remove('show'), 1500);
-        } catch (err) {
-            console.warn('Clipboard write failed:', err);
-        }
-    });
+        let copiedTimeout = null;
+        userCode.addEventListener('click', async () => {
+            try {
+                await navigator.clipboard.writeText(userCode.textContent);
+                copied.classList.add('show');
+                clearTimeout(copiedTimeout);
+                copiedTimeout = setTimeout(() => copied.classList.remove('show'), 1500);
+            } catch (err) {
+                console.warn('Clipboard write failed:', err);
+            }
+        });
+    }
 
     tab.style.display = 'block';
 }

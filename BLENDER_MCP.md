@@ -27,13 +27,14 @@ Instructions for an AI (or a person) building stages and props in Blender, usual
 | Emission (colour + strength) | ✅ works |
 | Alpha (Blend/Clip) | ✅ works, keep it rare (sorting cost) |
 | Object/armature/shape-key animation (actions) | ✅ becomes a "built-in clip" the user can trigger |
+| Many objects animated together (e.g. floating particles) | ✅ as **one** clip: push each object's action into an NLA track with the **same track name** and export with `export_animation_mode='NLA_TRACKS'`. Otherwise every object becomes its own clip |
 | Draco mesh compression | ✅ supported (decoder bundled) |
 | **Procedural textures** (Noise, Voronoi, Wave, Musgrave/…), **Color Ramp**, **Bump** node, Math chains | ❌ dropped, material becomes **flat white/grey**. **Bake them** (§5) |
 | **Mix Shader**, Glass/Translucent/Toon BSDF, Shader to RGB | ❌ falls back to a default material |
 | **Volumes** (Principled Volume, Volume Scatter: fog, haze, god-rays) | ❌ exports as a **solid opaque box** that hides the scene. Delete it; use the viewer's **Fog** setting instead |
 | **World shader** (sky, HDRI, sun gradient) | ❌ not exported. Render it to a 2:1 panorama and use it as the viewer's skybox (§6) |
 | Geometry Nodes, modifiers | ⚠️ only exported if applied: use `export_apply=True` or apply them |
-| Particles / hair / curves (not converted to mesh) | ❌ not exported |
+| Particles / hair / curves (not converted to mesh) | ❌ not exported. For floating motes, use small emissive mesh objects with keyframed motion (whole sine cycles over the frame range so the loop is seamless) |
 | Lights | ⚠️ exported in physical units and **off by default** in the viewer. Light the stage in the viewer's editor instead |
 | Cameras | ⚠️ the first camera is used as the live camera only when the scene has no saved settings yet |
 
@@ -41,7 +42,7 @@ Instructions for an AI (or a person) building stages and props in Blender, usual
 
 - **1 Blender unit = 1 viewer unit.** Characters are normalized to **2.5 units tall**. Build the stage to match: a plaza of ~20–40 units, doorways 4+ units high.
 - Up axis: Blender Z-up is converted to glTF Y-up by the exporter (`export_yup=True`, the default). Don't rotate the scene to compensate.
-- **Facing:** characters face the viewer's +Z, which is **Blender −Y**. Put the "front" of the stage toward Blender's front view (Numpad 1, looking from −Y towards +Y), and a camera on the −Y side looking +Y.
+- **Facing:** characters face the viewer's −Z, which is **Blender +Y**. Put the camera on the **+Y** side looking towards −Y, and the backdrop on the −Y side. (Viewer z = −Blender y, so a hunter marker behind the survivors sits at a more negative Blender y.)
 - Keep the area where the 5 characters stand (hunter + 4 survivors) open and flat. Character positions are set in the viewer's **Characters** tab; you don't need to place them.
 - **Optional legacy markers:** empties named `_HUNTER`, `_SURVIVOR_1` … `_SURVIVOR_4` set the initial slot positions for a scene with no saved settings.
 - Origin at stage centre, floor at Z = 0.

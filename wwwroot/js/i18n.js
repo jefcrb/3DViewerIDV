@@ -361,6 +361,7 @@ const translations = {
 
         // === feedback tab (dev only) ===
         'feedback.summary': 'Problem or suggestion?',
+        'feedback.wechat': 'WeChat:',
         'feedback.discord': 'Discord:',
         'feedback.copyTitle': 'Click to copy',
         'feedback.copied': 'copied',
@@ -732,6 +733,7 @@ const translations = {
 
         // === feedback tab (dev only) ===
         'feedback.summary': '有问题或建议？',
+        'feedback.wechat': '微信：',
         'feedback.discord': 'Discord：',
         'feedback.copyTitle': '点击复制',
         'feedback.copied': '已复制',
