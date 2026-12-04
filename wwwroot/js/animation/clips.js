@@ -111,6 +111,7 @@ class ClipManager extends EventTarget {
     listClips() {
         return Array.from(this.clips.values()).map(c => ({
             name: c.name,
+            key: c.key,
             localName: c.localName || c.name,
             duration: c.duration,
             sourceId: c.sourceId,
@@ -134,6 +135,18 @@ class ClipManager extends EventTarget {
         const entry = this.clips.get(name);
         if (!entry) return null;
         return { name: entry.name, duration: entry.duration, config: { ...entry.config } };
+    }
+
+    // Adds a start trigger to a clip by display name, also when its asset hasn't loaded yet
+    // (then the saved config it will pick up is changed). Used to migrate old "Then play" links.
+    addStartTrigger(name, trigger) {
+        const entry = this.clips.get(name);
+        if (entry) {
+            if (!entry.config.triggers.includes(trigger)) this.updateConfig(name, { triggers: [...entry.config.triggers, trigger] });
+            return;
+        }
+        const cfg = this._pendingConfigs[name] || (this._pendingConfigs[name] = { triggers: [], stopTriggers: [], loop: false, speed: 1 });
+        cfg.triggers = [...new Set([...(cfg.triggers || []), trigger])];
     }
 
     updateConfig(name, partial) {

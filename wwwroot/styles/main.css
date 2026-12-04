@@ -630,7 +630,8 @@ body select option {
 .row-head .remove-btn,
 .row-head .play-btn,
 .row-head .duplicate-btn,
-.row-head .scrub-btn {
+.row-head .scrub-btn,
+.la-item .play-btn {
     background: #2c2c2c;
     border: 1px solid #3c3c3c;
     color: #e5e5e5;
@@ -640,12 +641,14 @@ body select option {
     cursor: pointer;
 }
 .row-head .remove-btn { color: #ff8080; }
-.row-head .play-btn { color: #80ff80; }
+.row-head .play-btn,
+.la-item .play-btn { color: #80ff80; }
 .row-head .scrub-btn { color: #7bb1ff; }
 .row-head .scrub-btn.active { background: #3a4a6c; border-color: #5a7ab0; }
 .row-head .scrub-btn:disabled { opacity: 0.4; cursor: default; }
 .row-head .select-btn:hover,
 .row-head .play-btn:hover,
+.la-item .play-btn:hover,
 .row-head .duplicate-btn:hover,
 .row-head .scrub-btn:not(:disabled):hover,
 .row-head .remove-btn:hover { background: #3c3c3c; }
@@ -2087,8 +2090,6 @@ details.stop-triggers > summary { cursor: pointer; color: #b3b3b3; font-size: 11
 
 .seq-orphan-note { margin: 4px 0; padding: 4px 6px; border-radius: 4px; background: #2a2414; border: 1px solid #8a6d1f; color: #ffd166; font-size: 10px; }
 
-.chain-row { display: flex; align-items: center; gap: 6px; }
-.chain-row .chain-select { flex: 1; min-width: 0; }
 
 /* Uniform trigger picker (editor/triggerGrid.js): one row per broad trigger, sub-options as toggles */
 .tp { display: flex; flex-direction: column; gap: 4px; width: 100%; }
@@ -2138,3 +2139,23 @@ details.stop-triggers > summary { cursor: pointer; color: #b3b3b3; font-size: 11
 .tp-menu-item:hover, .row-body .tp-menu-item:hover { background: #7b61ff; color: #fff; }
 .tp-menu-item .tp-icon { color: #b9a8ff; flex: none; }
 .tp-menu-item:hover .tp-icon { color: #fff; }
+
+/* Linked animations: compact list under a light / slot / camera row head */
+.linked-anims:empty { display: none; }
+.linked-anims { margin-top: 8px; padding-top: 6px; border-top: 1px solid #333; display: flex; flex-direction: column; gap: 4px; }
+.la-title { font-size: 10px; color: #888; text-transform: uppercase; letter-spacing: .04em; }
+.la-item { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11px; }
+.la-item .play-btn { flex: none; }
+.la-item .la-name { flex: 0 1 auto; min-width: 0; padding: 0; border: 0; background: none; color: #8ab4ff; font-size: 11px; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.la-item .la-name:hover { text-decoration: underline; }
+.la-item .la-loop { flex: none; color: #888; }
+.la-item .la-triggers { flex: 1 1 0; min-width: 0; color: #888; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+/* Collapsed light cards inset their summary by 8px; line the list up with it. */
+.seq-row:not(.open) .linked-anims { margin: 4px 8px 6px; }
+
+/* Card flashed after picking its object in the viewport */
+@keyframes flashHighlight {
+    0%, 30% { box-shadow: 0 0 0 2px #7b61ff, 0 0 14px rgba(123, 97, 255, .6); background-color: #2e2a44; }
+    100% { box-shadow: 0 0 0 0 rgba(123, 97, 255, 0); }
+}
+.editor-row.flash-highlight { animation: flashHighlight 1.2s ease-out; }

@@ -23,30 +23,34 @@ function label(key, fallback) {
 }
 
 // Broad triggers: character events (who as sub-options) first, then every registered group.
-function broadTriggers(current) {
+function broadTriggers(current, owner = '') {
     const character = CHARACTER_EVENTS.map(ev => ({
         key: `char:${ev}`,
         label: label(`triggerPicker.char.${ev}`, ev),
         items: CHARACTER_SUBJECTS.map(subject => ({ id: `${subject}_${ev}`, label: t(`triggerGrid.row.${subject}`) }))
     }));
+    // A sequence finishing can't usefully start itself (that's what Loop is for).
+    const self = owner.startsWith('seq:') ? `anim_finished:${owner.slice(4)}` : null;
     const other = listTriggerGroups(current).map(g => ({
         key: `group:${g.group}`,
         // A group with one trigger (e.g. Scene loaded) is named after that trigger.
-        label: g.triggers.length === 1 ? eventLabel(g.triggers[0].id) : label(`triggerGroups.${g.group}`, g.group),
-        items: g.triggers.map(d => ({ id: d.id, label: eventLabel(d.id) }))
-    }));
+        label: g.triggers.length === 1 && g.group !== 'animation'
+            ? eventLabel(g.triggers[0].id) : label(`triggerGroups.${g.group}`, g.group),
+        items: g.triggers.filter(d => d.id !== self).map(d => ({ id: d.id, label: eventLabel(d.id) }))
+    })).filter(g => g.items.length > 0);
     return [...character, ...other];
 }
 
 function pickerInner(kind, current, owner) {
     const open = openSet(owner, kind);
-    const groups = broadTriggers(current);
+    const groups = broadTriggers(current, owner);
     const shown = groups.filter(g => open.has(g.key) || g.items.some(i => current.includes(i.id)));
     const box = (id, checked, hidden) =>
         `<input type="checkbox" data-kind="${kind}" value="${id}" ${checked ? 'checked' : ''} ${hidden ? 'hidden' : ''}>`;
 
     const rows = shown.map(g => {
-        const single = g.items.length === 1;
+        // "Animation finished" always lists its animations, even when there's only one.
+        const single = g.items.length === 1 && g.key !== 'group:animation';
         return `
         <div class="tp-row" data-group="${g.key}">
             <div class="tp-row-head">
@@ -131,7 +135,7 @@ function wirePicker(el, onChange) {
         item.onclick = () => {
             const key = item.dataset.group;
             closeMenu();
-            const group = broadTriggers(selected()).find(g => g.key === key);
+            const group = broadTriggers(selected(), owner).find(g => g.key === key);
             open.add(key);
             // A broad trigger with a single option is chosen as soon as it's added.
             const ids = selected();

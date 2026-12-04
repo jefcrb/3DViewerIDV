@@ -408,11 +408,23 @@ function pickTargetAt(canvas, clientX, clientY) {
 
 const TAB_FOR_TARGET = { light: 'lights', slot: 'slots', asset: 'assets', liveCamera: 'cameras' };
 
+// Switches to the object's tab and briefly flashes its card so it's clear which one was clicked.
 function revealInPanel(key) {
-    // Don't yank the user out of animation authoring.
-    if (document.querySelector('.tab-btn.active')?.dataset.tab === 'animations') return;
     const tab = TAB_FOR_TARGET[key === 'liveCamera' ? 'liveCamera' : key.slice(0, key.indexOf(':'))];
     document.querySelector(`.tab-btn[data-tab="${tab}"]`)?.click();
+    // Next frame: selecting can re-render the panel, so look the card up afterwards.
+    requestAnimationFrame(() => {
+        const pane = document.querySelector(`.tab-pane[data-tab="${tab}"]`);
+        const card = key === 'liveCamera'
+            ? pane?.querySelector('.editor-row')
+            : pane?.querySelector(`.editor-row[data-id="${CSS.escape(key.slice(key.indexOf(':') + 1))}"]`);
+        if (!card) return;
+        card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        card.classList.remove('flash-highlight');
+        void card.offsetWidth;  // restart the animation on repeated clicks
+        card.classList.add('flash-highlight');
+        card.addEventListener('animationend', () => card.classList.remove('flash-highlight'), { once: true });
+    });
 }
 
 function wireViewportPicking(canvas) {

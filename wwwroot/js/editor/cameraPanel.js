@@ -1,6 +1,7 @@
 import { registry } from './registry.js';
 import { selectTarget } from './editorMode.js';
 import { t } from '../i18n.js';
+import { linkedAnimationsHtml } from './linkedAnimations.js';
 
 let editorCameraRef = null;
 
@@ -47,6 +48,7 @@ export function renderCameraPanel() {
                     <button id="liveCamSnap">${t('cameras.snap')}</button>
                 </div>
             </div>
+            ${linkedAnimationsHtml('liveCamera')}
         </div>
     `;
 

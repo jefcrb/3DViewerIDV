@@ -1921,22 +1921,6 @@ function compatibleTargets(target) {
     return availableTargets().filter(t => t.startsWith(prefix));
 }
 
-// "Then play" choices: other sequences and built-in clips. A chain pointing at something that
-// no longer exists is kept visible so it can be noticed and changed.
-function chainOptions(spec) {
-    const cur = spec.chainTo || '';
-    const seqs = sequencer.listSequences().filter(s => s.id !== spec.id);
-    const clips = clipManager.listClips();
-    const known = new Set([...seqs.map(s => `seq:${s.id}`), ...clips.map(c => `clip:${c.name}`)]);
-    const opt = (value, label) => `<option value="${value}" ${value === cur ? 'selected' : ''}>${label}</option>`;
-    return [
-        opt('', t('animations.thenNothing')),
-        cur && !known.has(cur) ? opt(cur, `⚠ ${t('animations.chainMissing')}`) : '',
-        seqs.length ? `<optgroup label="${t('animations.chainSequences')}">${seqs.map(s => opt(`seq:${s.id}`, s.name)).join('')}</optgroup>` : '',
-        clips.length ? `<optgroup label="${t('animations.chainClips')}">${clips.map(c => opt(`clip:${c.name}`, c.name)).join('')}</optgroup>` : ''
-    ].join('');
-}
-
 function targetExists(target) {
     if (target === 'liveCamera') return true;
     const id = target.slice(target.indexOf(':') + 1);
@@ -2044,10 +2028,6 @@ function sequenceRow(spec) {
                 </label>` : ''}
             </div>` : ''}
 
-            ${isLoop ? '' : `
-            <label class="chain-row">${t('animations.thenPlay')}
-                <select class="chain-select">${chainOptions(spec)}</select>
-            </label>`}
 
             <label>${isLoop ? t('animations.startTriggers') : t('animations.triggers')}</label>
             <div class="trigger-list" data-kind="triggers">
@@ -2163,8 +2143,6 @@ function sequenceRow(spec) {
         sequencer.updateSequence(spec.id, { loop: e.target.checked });
         renderAnimationsPanel();
     };
-    const chainSel = row.querySelector('.chain-select');
-    if (chainSel) chainSel.onchange = (e) => sequencer.updateSequence(spec.id, { chainTo: e.target.value || null });
     const interruptSel = row.querySelector('.interrupt-select');
     if (interruptSel) interruptSel.onchange = (e) => {
         sequencer.updateSequence(spec.id, { onInterrupt: e.target.value });
@@ -2406,4 +2384,15 @@ export function renderAnimationsPanel() {
     };
 
     renderClipsSection(pane);
+}
+
+// Switches to the Animations tab with this sequence expanded and scrolled into view
+// (used by the linked-animation lists in the Lights / Characters / Camera tabs).
+export function revealSequence(id) {
+    if (!sequencer.getSequence(id)) return;
+    expandedSequences.add(id);
+    document.querySelector('.tab-btn[data-tab="animations"]')?.click();
+    renderAnimationsPanel();
+    const row = document.querySelector(`.tab-pane[data-tab="animations"] .seq-row[data-id="${CSS.escape(id)}"]`);
+    row?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 }

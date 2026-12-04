@@ -35,6 +35,7 @@ import { clipManager } from './animation/clips.js';
 import { PostFxPipeline } from './scene/postFx.js';
 import { initPerfMonitor, updatePerfMonitor } from './perf/statsMonitor.js';
 import { t } from './i18n.js';
+import { migrateChains } from './animation/triggers.js';
 
 const canvas = document.getElementById('renderCanvas');
 const timer = new THREE.Timer();
@@ -190,6 +191,7 @@ function animate(currentTime) {
         if (settings?.editor?.clips) {
             clipManager.hydrate(settings.editor.clips);
         }
+        migrateChains();
 
         if (DEV) {
             const editorMod = await import('./editor/editorMode.js');

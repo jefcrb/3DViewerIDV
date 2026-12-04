@@ -1,6 +1,7 @@
 import { registry, intToHex, FILE_LIGHTS_INTENSITY_RANGE } from './registry.js';
 import { selectTarget } from './editorMode.js';
 import { t } from '../i18n.js';
+import { linkedAnimationsHtml } from './linkedAnimations.js';
 import { bindingSelectHtml, effectiveColor } from './colorBinding.js';
 
 const LIGHT_TYPES = ['Directional', 'Point', 'Spot', 'Hemisphere', 'Ambient'];
@@ -96,6 +97,7 @@ function lightRow(spec) {
                 <span class="light-swatch" style="background:${colorDisplay}" title="${colorDisplay}"></span>
             </div>
         </div>`}
+        ${linkedAnimationsHtml(`light:${spec.id}`)}
     `;
 
     row.querySelector('.asset-caret').onclick = (e) => {

@@ -41,8 +41,17 @@ export function listTriggerGroups(extraIds = []) {
         groups.get(def.group).push(def);
     };
     for (const def of catalog.values()) add(def);
+    // Animation finished: every one-shot sequence and clip (loops never finish).
+    const finished = [
+        ...sequencer.listSequences().filter(s => !s.loop).map(s => SEQ_FINISHED + s.id),
+        ...clipManager.listClips().filter(c => !c.config.loop && c.key).map(c => CLIP_FINISHED + c.key)
+    ];
+    finished.forEach(id => add({ id, group: 'animation', label: null }));
     for (const id of new Set([...extraIds, ...usedTriggerIds()])) {
-        if (!isCharacterTrigger(id) && !catalog.has(id)) add({ id, group: 'custom', label: null });
+        if (isCharacterTrigger(id) || catalog.has(id) || finished.includes(id)) continue;
+        // A finished-trigger whose animation was deleted or became a loop stays editable here.
+        const group = id.startsWith(SEQ_FINISHED) || id.startsWith(CLIP_FINISHED) ? 'animation' : 'custom';
+        add({ id, group, label: null });
     }
     return [...groups.entries()].map(([group, triggers]) => ({ group, triggers }));
 }
@@ -77,6 +86,13 @@ export function isFiringAllowed() {
 // value=, seq.triggers[], etc.); this is display-only. Falls back to the raw id
 // for user-defined events without a translation entry.
 export function eventLabel(id) {
+    if (id.startsWith(SEQ_FINISHED)) {
+        return sequencer.getSequence(id.slice(SEQ_FINISHED.length))?.name ?? t('triggerPicker.deletedAnimation');
+    }
+    if (id.startsWith(CLIP_FINISHED)) {
+        const clip = clipManager.listClips().find(c => c.key === id.slice(CLIP_FINISHED.length));
+        return clip ? clip.name : t('triggerPicker.deletedAnimation');
+    }
     const key = `triggers.${id}`;
     const val = t(key);
     if (val !== key) return val;
@@ -88,8 +104,19 @@ export function listKnownEvents() {
         ...listTriggerGroups().flatMap(g => g.triggers.map(d => d.id))];
 }
 
+// Asset .glb files often finish downloading after scene_loaded has fired, so their clips would
+// miss it. When a clip source arrives late, start its scene_loaded clips then.
+let sceneLoadedSeen = false;
+clipManager.addEventListener('source:add', (e) => {
+    if (!sceneLoadedSeen || !firingAllowed) return;
+    for (const clip of clipManager.listClips()) {
+        if (clip.sourceId === e.detail?.sourceId && clip.config.triggers?.includes('scene_loaded')) clipManager.play(clip.name);
+    }
+});
+
 // opts.force plays matching animations even in editor mode (used by the "Test trigger" control).
 export function fire(eventName, detail = {}, opts = {}) {
+    if (eventName === 'scene_loaded') sceneLoadedSeen = true;
     console.log(`[trigger] ${eventName}`, detail);
     bus.dispatchEvent(new CustomEvent(eventName, { detail }));
     bus.dispatchEvent(new CustomEvent('any', { detail: { eventName, ...detail } }));
@@ -116,20 +143,37 @@ export function fire(eventName, detail = {}, opts = {}) {
     }
 }
 
-// Chaining: when a one-shot sequence finishes on its own (not stopped/interrupted), start the
-// sequence or clip it points at. Works in the editor too, so chains can be previewed.
+// "Animation finished" triggers: anim_finished:<sequence id> / clip_finished:<clip key>, fired
+// when a one-shot finishes on its own (not when stopped or interrupted). Forced so chains also
+// run when an animation was started with Play in the editor.
+export const SEQ_FINISHED = 'anim_finished:';
+export const CLIP_FINISHED = 'clip_finished:';
+
 sequencer.addEventListener('seq:stop', (e) => {
-    if (e.detail?.reason !== 'finished') return;
-    const seq = sequencer.getSequence(e.detail.id);
-    const next = seq && !seq.loop ? seq.chainTo : null;
-    if (!next) return;
-    if (next.startsWith('seq:')) {
-        const target = sequencer.getSequence(next.slice(4));
-        if (target) sequencer.play(target.id, { iterationCount: target.loop ? Infinity : 1 });
-    } else if (next.startsWith('clip:')) {
-        clipManager.play(next.slice(5));
-    }
+    if (e.detail?.reason === 'finished') fire(SEQ_FINISHED + e.detail.id, {}, { force: true });
 });
+clipManager.addEventListener('clip:stop', (e) => {
+    if (e.detail?.reason !== 'finished') return;
+    const clip = clipManager.listClips().find(c => c.name === e.detail.name);
+    if (clip?.key) fire(CLIP_FINISHED + clip.key, {}, { force: true });
+});
+
+// Scenes saved with the old per-sequence "Then play" (chainTo) become "Animation finished"
+// triggers on the target, so they keep working. Called after sequences and clips are hydrated.
+export function migrateChains() {
+    for (const seq of sequencer.listSequences()) {
+        const next = seq.chainTo;
+        if (!next) continue;
+        const trigger = SEQ_FINISHED + seq.id;
+        if (next.startsWith('seq:')) {
+            const target = sequencer.getSequence(next.slice(4));
+            if (target && !target.triggers.includes(trigger)) target.triggers = [...target.triggers, trigger];
+        } else if (next.startsWith('clip:')) {
+            clipManager.addStartTrigger(next.slice(5), trigger);
+        }
+        seq.chainTo = null;
+    }
+}
 
 // Rehearse a trigger from the editor without the host app.
 export function testFire(eventName) {

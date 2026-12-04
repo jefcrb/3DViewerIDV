@@ -560,7 +560,8 @@ class Sequencer extends EventTarget {
             loop,
             // Loops only: what happens when a one-shot on the same object interrupts it.
             onInterrupt: spec.onInterrupt === 'stop' ? 'stop' : 'resume',
-            // One-shots only: 'seq:<id>' or 'clip:<name>' to start when this one finishes.
+            // Legacy "Then play" link; converted to an "Animation finished" trigger by
+            // migrateChains() (triggers.js) right after loading, and no longer saved.
             chainTo: typeof spec.chainTo === 'string' && spec.chainTo ? spec.chainTo : null,
             blendBack: Number.isFinite(spec.blendBack) && spec.blendBack >= 0 ? spec.blendBack : DEFAULT_BLEND_BACK,
             triggers,
@@ -1247,7 +1248,6 @@ class Sequencer extends EventTarget {
             name: s.name,
             loop: !!s.loop,
             onInterrupt: s.onInterrupt || 'resume',
-            chainTo: s.chainTo || null,
             blendBack: s.blendBack ?? DEFAULT_BLEND_BACK,
             triggers: [...s.triggers],
             stopTriggers: [...(s.stopTriggers || [])],

@@ -21,6 +21,7 @@ const GROUPS = {
     round: '<circle cx="12" cy="12" r="8"/><path d="M12 4v16"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none" opacity=".35"/>',
     score: '<path d="M8 4h8v4.5a4 4 0 0 1-8 0z"/><path d="M8 6H5.2a3 3 0 0 0 3 4M16 6h2.8a3 3 0 0 1-3 4"/><path d="M12 12.5V16M9 20h6M10 16h4v4h-4z"/>',
     game: '<circle cx="12" cy="13" r="7"/><path d="M12 9.2V13l2.6 1.9M10 3h4M12 3v3"/>',
+    animation: '<path d="M5 21V4M5 4h12l-2.5 3.5L17 11H5"/><path d="M8 4v7M11 4v7M14 4v7" opacity=".55"/>',
     custom: '<path d="M12 3.5 19 12l-7 8.5L5 12z"/>'
 };
 

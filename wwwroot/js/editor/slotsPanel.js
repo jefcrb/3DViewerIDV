@@ -2,6 +2,7 @@ import { registry } from './registry.js';
 import { selectTarget } from './editorMode.js';
 import { applyRegistrySlotsToCharacterPositions } from '../scene/loader.js';
 import { t } from '../i18n.js';
+import { linkedAnimationsHtml } from './linkedAnimations.js';
 
 function slotRow(spec) {
     const row = document.createElement('div');
@@ -32,6 +33,7 @@ function slotRow(spec) {
                 <input type="number" step="0.1" min="0" value="${spec.pickDelay ?? 0}" class="pick-delay">
             </label>
         </div>
+        ${linkedAnimationsHtml(`slot:${spec.id}`)}
     `;
 
     row.querySelector('.select-btn').onclick = () => selectTarget(`slot:${spec.id}`);
