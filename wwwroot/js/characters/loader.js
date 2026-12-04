@@ -4,6 +4,7 @@ import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { TARGET_HEIGHT } from '../config.js';
 import { playIntro, stopTransition } from './transitions.js';
 import { applyMaterialSettings } from '../customization/materials.js';
+import { applyRimLight } from '../scene/rimLight.js';
 import { registry } from '../editor/registry.js';
 
 export const state = {
@@ -133,6 +134,7 @@ function processAndAddModel(gltf, scene, url, name, transform, type, index, opti
 
         requestAnimationFrame(() => {
             applyMaterialSettings(model);
+            applyRimLight(model);
 
             let mixer = null;
             if (gltf.animations && gltf.animations.length > 0) {
@@ -162,6 +164,7 @@ function processAndAddModel(gltf, scene, url, name, transform, type, index, opti
                     }
                 }
 
+                model.userData.isCharacter = true;
                 scene.add(model);
 
                 playIntro(model);

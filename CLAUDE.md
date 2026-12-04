@@ -94,7 +94,9 @@ Each entry is registered (it appears in the editor's trigger picker under its gr
 
 - **Texture-unit limit (~16 per shader).** Each shadow-casting light costs every lit material one unit; textured PBR materials already use 6-7. Over the limit, objects silently stop rendering. `registry._onShaderError` catches that error and drops shadows one light at a time (scene-file lights first) and the Lights tab says which. Typical PBR: about 10 shadow-casting lights max.
 - **Lights inside .glb files** are in physical units (hundreds to thousands) and are **off by default**; the Lights tab has a toggle + log-scale intensity (1 = Blender strength). Scenes saved before this keep the legacy ×0.3 look.
-- **Environment lighting** (World tab: None / Studio / Skybox image) uses `scene.environmentIntensity` (since r163 `material.envMapIntensity` does not scale `scene.environment`). New scenes default to Studio 0.4; old saves keep None. Without it, metallic materials render black.
+- **Environment lighting** (World tab: None / Studio / Skybox image / Scene (live)) uses `scene.environmentIntensity` (since r163 `material.envMapIntensity` does not scale `scene.environment`). New scenes default to Studio 0.4; old saves keep None. Without it, metallic materials render black.
+  - **Scene (live)** renders the stage from the middle of the character slots into a cube map (`registry.tickEnvironment`, refresh rate per second, 0 = once) so characters pick up the colours around them. Characters (`userData.isCharacter`) and editor helpers (`userData.editorOnly`) are hidden during the capture; tag new editor-only scene objects the same way. About 1-2 ms per capture.
+- **Character rim light** (World tab): fresnel edge glow patched into character materials (`scene/rimLight.js`, shared uniforms, so changes apply without recompiling). Off unless enabled.
 - **Fog** (World tab): `THREE.Fog` (start/end) or `FogExp2` (density). It does not affect the sky, so match the skybox colour.
 - `PCFSoftShadowMap` no longer exists; saved `PCFSoft` maps to PCF + radius.
 - Emission from Blender is kept (it used to be zeroed on load).

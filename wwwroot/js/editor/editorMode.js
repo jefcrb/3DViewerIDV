@@ -173,6 +173,7 @@ function ensureSlotProxy(slotId) {
         proxy = new THREE.Mesh(geometry, material);
         proxy.userData.slotId = slotId;
         proxy.visible = false;
+        proxy.userData.editorOnly = true;
         scene.add(proxy);
         proxyByKey.set(key, proxy);
     }
@@ -738,6 +739,7 @@ export async function initEditor({ scene: sceneRef, editorCamera: ec, liveCamera
         orbitControls.enabled = !e.value;
     });
     transformHelper = transformControls.getHelper();
+    transformHelper.userData.editorOnly = true;
     scene.add(transformHelper);
     wireGizmoTransforms();
 

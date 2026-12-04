@@ -131,6 +131,7 @@ export function showPath(seq, kf, prevKf) {
         if (toRot) addForwardArrow(group, toPos, toRot, COLOR_TO);
     }
 
+    group.userData.editorOnly = true;
     scene.add(group);
     pathsBySeq.set(seq.id, group);
 }

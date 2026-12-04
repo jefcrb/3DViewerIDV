@@ -87,6 +87,8 @@ function animate(currentTime) {
         cameraHelper.update();
     }
 
+    registry.tickEnvironment(currentTime / 1000);
+
     const cam = getCurrentCamera();
     if (postFx) {
         postFx.setCamera(cam);
@@ -111,6 +113,7 @@ function animate(currentTime) {
         cameraHelper = createLiveCameraHelper(liveCamera);
         // TransformControls needs its target in the scene graph
         scene.add(liveCamera);
+        cameraHelper.userData.editorOnly = true;
         scene.add(cameraHelper);
 
         postFx = new PostFxPipeline(renderer, scene, liveCamera);
@@ -155,6 +158,7 @@ function animate(currentTime) {
         const hadSavedLiveCamera = !!settings?.editor?.liveCamera;
         try {
             await loadBlenderScene(scene, hadSavedLiveCamera ? null : liveCamera);
+            registry.markEnvironmentDirty();
             await loadCustomScales();
         } catch (error) {
             console.error('Blender scene loading failed:', error);

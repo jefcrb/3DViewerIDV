@@ -33,6 +33,7 @@ function addHelperFor(id, threeObject) {
     const helper = createHelper(threeObject);
     if (!helper) return;
     helper.visible = visible;
+    helper.userData.editorOnly = true;
     scene.add(helper);
     helpersById.set(id, helper);
 }

@@ -3,6 +3,7 @@ import { createGLTFLoader } from '../scene/gltfLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { DEV, SCENE_ID } from '../config.js';
 import { getTeamColor, onTeamColorsChange } from '../state/teamColors.js';
+import { setRimLight } from '../scene/rimLight.js';
 
 // Single source of truth for editable scene objects. Mutations emit change events.
 
@@ -40,7 +41,7 @@ export const SKYBOX_MAPPINGS = {
 // Image-based lighting source for PBR materials. Without one, metallic surfaces have
 // nothing to reflect and render black. 'Skybox' reuses an equirectangular skybox image;
 // it falls back to 'Studio' when no usable skybox is set.
-export const ENVIRONMENT_MODES = ['None', 'Studio', 'Skybox'];
+export const ENVIRONMENT_MODES = ['None', 'Studio', 'Skybox', 'Scene'];
 
 // Lights baked into the scene .glb or uploaded assets. Blender exports physical units
 // (lux / candela, ~683x Blender's watts), orders of magnitude above the editor's lights, so
@@ -87,6 +88,13 @@ const WORLD_DEFAULTS = {
     // New scenes get studio reflections so metallic materials don't render black.
     environment: 'Studio',
     environmentIntensity: 0.4,
+    // 'Scene' environment: captures of the stage around the characters per second (0 = once).
+    environmentRefreshRate: 2,
+    // Fresnel edge glow on characters (scene/rimLight.js).
+    rimLightEnabled: false,
+    rimLightColor: '#ffffff',
+    rimLightIntensity: 0.6,
+    rimLightSharpness: 3,
     // Distance fog (glTF can't carry Blender volumes/haze). 'Linear' = three.Fog (near/far),
     // 'Exponential' = three.FogExp2 (density). Off by default so existing scenes are unchanged.
     fogEnabled: false,
@@ -796,6 +804,7 @@ class Registry extends EventTarget {
         this._applyEnvironment();
         this._applyFog();
         this._applyFileLights();
+        setRimLight(this.world);
         for (const entry of this.lights.values()) {
             if (entry.threeObject.castShadow) {
                 configureShadow(entry.threeObject, entry.spec.extras, this.world);
@@ -980,10 +989,75 @@ class Registry extends EventTarget {
             env = this._skyboxTexture;
         } else if (mode === 'Skybox' || mode === 'Studio') {
             env = this._studioEnvironment();
+        } else if (mode === 'Scene') {
+            // Studio until the first capture is ready (see tickEnvironment).
+            env = this._sceneEnvTarget?.texture ?? this._studioEnvironment();
+            const rate = this.world.environmentRefreshRate ?? 2;
+            if (this._sceneEnvMode !== mode || this._sceneEnvRate !== rate) this._sceneEnvDirty = true;
+            this._sceneEnvRate = rate;
         }
+        this._sceneEnvMode = mode;
         this.scene.environment = env;
         // Since three r163 material.envMapIntensity no longer scales scene.environment.
         this.scene.environmentIntensity = typeof this.world.environmentIntensity === 'number' ? this.world.environmentIntensity : 1;
+    }
+
+    // 'Scene' environment: renders the stage from the characters' position into a cube map and
+    // uses it (prefiltered) as scene.environment, so characters pick up the colours and glow
+    // around them. Called every frame from the render loop; captures at the refresh rate.
+    tickEnvironment(nowSeconds) {
+        if (this.world.environment !== 'Scene' || !this.rendererRef || !this.scene) return;
+        const rate = this.world.environmentRefreshRate ?? 2;
+        const due = rate > 0 && nowSeconds - (this._sceneEnvLast ?? -Infinity) >= 1 / rate;
+        if (!this._sceneEnvDirty && !due) return;
+        this._sceneEnvDirty = false;
+        this._sceneEnvLast = nowSeconds;
+        this._captureSceneEnvironment();
+    }
+
+    // Recapture on the next frame (scene .glb or assets loaded, "Capture now").
+    markEnvironmentDirty() {
+        this._sceneEnvDirty = true;
+    }
+
+    _captureSceneEnvironment() {
+        const renderer = this.rendererRef;
+        if (!this._sceneCubeTarget) {
+            this._sceneCubeTarget = new THREE.WebGLCubeRenderTarget(128, { type: THREE.HalfFloatType });
+            this._sceneCubeCamera = new THREE.CubeCamera(0.05, 500, this._sceneCubeTarget);
+            this._scenePmrem = new THREE.PMREMGenerator(renderer);
+        }
+        // Capture point: the middle of the character slots, at chest height.
+        const slots = this.listSlots();
+        const pos = new THREE.Vector3();
+        for (const s of slots) pos.add(new THREE.Vector3(...s.position));
+        if (slots.length) pos.divideScalar(slots.length);
+        pos.y += 1.25;
+        this._sceneCubeCamera.position.copy(pos);
+
+        // Leave out the characters (the camera sits among them) and editor-only helpers.
+        const hidden = [];
+        for (const obj of this.scene.children) {
+            if (obj.visible && (obj.userData.isCharacter || obj.userData.editorOnly)) {
+                obj.visible = false;
+                hidden.push(obj);
+            }
+        }
+        // No environment during the capture, so it can't feed back into itself frame after
+        // frame; reuse this frame's shadow maps instead of re-rendering them six times.
+        const prevEnv = this.scene.environment;
+        const prevAutoUpdate = renderer.shadowMap.autoUpdate;
+        this.scene.environment = null;
+        renderer.shadowMap.autoUpdate = false;
+        try {
+            this._sceneCubeCamera.update(renderer, this.scene);
+        } finally {
+            renderer.shadowMap.autoUpdate = prevAutoUpdate;
+            this.scene.environment = prevEnv;
+            hidden.forEach(obj => { obj.visible = true; });
+        }
+        this._sceneEnvTarget = this._scenePmrem.fromCubemap(this._sceneCubeTarget.texture, this._sceneEnvTarget);
+        if (this.world.environment === 'Scene') this.scene.environment = this._sceneEnvTarget.texture;
     }
 
     _composeSkybox() {
@@ -1072,6 +1146,7 @@ class Registry extends EventTarget {
             this._applyAssetSpec(entry, entry.spec);
             this.scene.add(root);
             this.registerFileLights(root);
+            this.markEnvironmentDirty();
             this.emit('assets:loaded', { id: entry.spec.id, spec: entry.spec, root, animations: entry.animations });
         }, undefined, (err) => {
             console.error(`Failed to load asset ${entry.spec.filename}:`, err);

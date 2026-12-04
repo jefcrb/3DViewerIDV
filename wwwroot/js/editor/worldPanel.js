@@ -8,6 +8,10 @@ import { getEditorPreview, setEditorPreview } from '../state/editorPreview.js';
 
 let teamColorsSubscribed = false;
 
+function refreshLabel(rate) {
+    return rate > 0 ? t('world.envRefreshRate').replace('{n}', rate) : t('world.envRefreshOnce');
+}
+
 const SHADOW_MAP_SIZES = [256, 512, 1024, 2048, 4096];
 
 function readFileAsDataURL(file) {
@@ -236,6 +240,30 @@ export function renderWorldPanel() {
                     <input type="range" id="worldEnvIntensity" min="0" max="3" step="0.01" value="${w.environmentIntensity}">
                     <span id="worldEnvIntensityValue">${w.environmentIntensity.toFixed(2)}</span>
                 </label>
+                ${w.environment === 'Scene' ? `
+                <label class="slider-row">${t('world.envRefresh')}
+                    <input type="range" id="worldEnvRefresh" min="0" max="10" step="0.5" value="${w.environmentRefreshRate}">
+                    <span id="worldEnvRefreshValue">${refreshLabel(w.environmentRefreshRate)}</span>
+                </label>
+                <div class="button-row"><button id="worldEnvCapture">${t('world.envCaptureNow')}</button></div>` : ''}
+            </div>
+        </div>
+        <div class="editor-row">
+            <div class="row-head"><strong>${t('world.rimLight')}</strong></div>
+            <div class="row-body">
+                <label><input type="checkbox" id="worldRimEnabled" ${w.rimLightEnabled ? 'checked' : ''}> ${t('world.rimLightEnabled')}</label>
+                ${w.rimLightEnabled ? `
+                <label>${t('world.rimLightColor')}
+                    <input type="color" id="worldRimColor" value="${w.rimLightColor}">
+                </label>
+                <label class="slider-row">${t('world.rimLightIntensity')}
+                    <input type="range" id="worldRimIntensity" min="0" max="3" step="0.01" value="${w.rimLightIntensity}">
+                    <span id="worldRimIntensityValue">${w.rimLightIntensity.toFixed(2)}</span>
+                </label>
+                <label class="slider-row">${t('world.rimLightSharpness')}
+                    <input type="range" id="worldRimSharpness" min="1" max="8" step="0.1" value="${w.rimLightSharpness}">
+                    <span id="worldRimSharpnessValue">${w.rimLightSharpness.toFixed(1)}</span>
+                </label>` : ''}
             </div>
         </div>
         <div class="editor-row">
@@ -401,7 +429,32 @@ export function renderWorldPanel() {
 
     pane.querySelector('#worldEnvironment').onchange = (e) => {
         registry.updateWorld({ environment: e.target.value });
+        renderWorldPanel();
     };
+    const envRefresh = pane.querySelector('#worldEnvRefresh');
+    if (envRefresh) {
+        envRefresh.oninput = () => {
+            pane.querySelector('#worldEnvRefreshValue').textContent = refreshLabel(parseFloat(envRefresh.value));
+            registry.updateWorld({ environmentRefreshRate: parseFloat(envRefresh.value) });
+        };
+        pane.querySelector('#worldEnvCapture').onclick = () => registry.markEnvironmentDirty();
+    }
+
+    pane.querySelector('#worldRimEnabled').onchange = (e) => {
+        registry.updateWorld({ rimLightEnabled: e.target.checked });
+        renderWorldPanel();
+    };
+    const rimColor = pane.querySelector('#worldRimColor');
+    if (rimColor) {
+        rimColor.oninput = () => registry.updateWorld({ rimLightColor: rimColor.value });
+        for (const [id, key, digits] of [['worldRimIntensity', 'rimLightIntensity', 2], ['worldRimSharpness', 'rimLightSharpness', 1]]) {
+            const input = pane.querySelector('#' + id);
+            input.oninput = () => {
+                pane.querySelector(`#${id}Value`).textContent = parseFloat(input.value).toFixed(digits);
+                registry.updateWorld({ [key]: parseFloat(input.value) });
+            };
+        }
+    }
     const envIntInput = pane.querySelector('#worldEnvIntensity');
     const envIntLabel = pane.querySelector('#worldEnvIntensityValue');
     envIntInput.oninput = () => {
