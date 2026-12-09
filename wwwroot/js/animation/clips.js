@@ -10,6 +10,7 @@ class ClipManager extends EventTarget {
         this.sources = new Map();  // sourceId -> { mixer, root, sourceName }
         this.clips = new Map();    // name -> { name, sourceId, clip, duration, config }
         this.actions = new Map();  // name -> THREE.AnimationAction
+        this._startedAt = new Map();  // action -> wall-clock start (s), until its first update
         this.preplaySnapshots = new Map();
         // Retained so clips that arrive after hydrate (e.g. asset .glb finishes loading)
         // still pick up their saved trigger/loop/speed config.
@@ -167,6 +168,7 @@ class ClipManager extends EventTarget {
             const existing = this.actions.get(name);
             existing.reset();
             existing.play();
+            this._startedAt.set(existing, performance.now() / 1000);
             this._emit('clip:play', { name });
             return;
         }
@@ -177,6 +179,7 @@ class ClipManager extends EventTarget {
         action.setLoop(entry.config.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
         action.clampWhenFinished = !!entry.config.hold;
         action.play();
+        this._startedAt.set(action, performance.now() / 1000);
         this.actions.set(name, action);
         this._emit('clip:play', { name });
     }
@@ -197,7 +200,18 @@ class ClipManager extends EventTarget {
         return this.actions.has(name);
     }
 
-    update(delta) {
+    // nowSeconds: the frame's wall-clock time (same base as performance.now()). A clip started
+    // mid-frame only advances by the time since it started, not by the whole frame delta: the
+    // first frame after scene load can take ~1 s (shader compile), which otherwise put clips a
+    // second ahead of keyframe sequences started by the same trigger.
+    update(delta, nowSeconds) {
+        if (nowSeconds !== undefined) {
+            for (const [action, startedAt] of this._startedAt) {
+                const sinceStart = Math.min(Math.max(nowSeconds - startedAt, 0), delta);
+                action.startAt(action.getMixer().time + (delta - sinceStart));
+            }
+        }
+        this._startedAt.clear();
         for (const src of this.sources.values()) src.mixer.update(delta);
     }
 

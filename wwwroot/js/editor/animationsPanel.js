@@ -17,6 +17,10 @@ const PROP_COLORS = {
     rotation: '#4ade80',
     scale: '#a78bfa',
     fov: '#fbbf24',
+    dofBlur: '#e879f9',
+    dofFocus: '#f472b6',
+    dofMode: '#c084fc',
+    dofTarget: '#c084fc',
     intensity: '#fb923c',
     color: '#f87171',
     target: '#22d3ee',
@@ -1617,8 +1621,37 @@ function liveCameraSection(kf, seq) {
                     <input type="number" step="1" min="10" max="120" value="${c.fov}" data-path="liveCamera.fov">
                 </label>
             `) : ''}
+            ${typeof c.dofBlur === 'number' ? propRowIf(seq, 'liveCamera.dofBlur', `
+                <label>${t('cameras.dofBlur')}
+                    <input type="number" step="0.5" min="0" max="24" value="${c.dofBlur}" data-path="liveCamera.dofBlur">
+                </label>
+            `) : ''}
+            ${c.dofMode ? propRowIf(seq, 'liveCamera.dofMode', `
+                <label>${t('cameras.dofMode')}
+                    <select data-path="liveCamera.dofMode">${['auto', 'fixed', 'follow'].map(m => `<option value="${m}" ${m === c.dofMode ? 'selected' : ''}>${t('cameras.dofMode_' + m)}</option>`).join('')}</select>
+                </label>
+            `) : ''}
+            ${typeof c.dofFocus === 'number' ? propRowIf(seq, 'liveCamera.dofFocus', `
+                <label>${t('cameras.dofFocus')}
+                    <input type="number" step="0.5" min="0.1" value="${c.dofFocus}" data-path="liveCamera.dofFocus">
+                </label>
+            `) : ''}
+            ${c.dofTarget ? propRowIf(seq, 'liveCamera.dofTarget', `
+                <label>${t('cameras.dofTarget')}
+                    <select data-path="liveCamera.dofTarget">${lensTargetOptions(c.dofTarget)}</select>
+                </label>
+            `) : ''}
         </div>
     `;
+}
+
+function lensTargetOptions(current) {
+    const opts = [['characters', t('cameras.focusCharacters')]];
+    for (const s of registry.listSlots()) opts.push([`slot:${s.id}`, `${t('cameras.focusSlot')}: ${s.role}`]);
+    for (const l of registry.listLights()) opts.push([`light:${l.id}`, `${t('cameras.focusLight')}: ${l.name || l.id}`]);
+    for (const a of registry.listAssets()) opts.push([`asset:${a.id}`, `${t('cameras.focusAsset')}: ${a.name || a.id}`]);
+    if (!opts.some(([v]) => v === current)) opts.push([current, current]);
+    return opts.map(([v, label]) => `<option value="${v}" ${v === current ? 'selected' : ''}>${label}</option>`).join('');
 }
 
 function lightSection(kf, lightId, seq) {
@@ -1766,6 +1799,16 @@ function resolvePath(snapshot, path) {
 }
 
 function bindDetailInputs(container, seq, kf) {
+    container.querySelectorAll('select[data-path]').forEach(el => {
+        el.onchange = () => {
+            sequencer.updateKeyframe(seq.id, kf.t, (snap) => {
+                const target = resolvePath(snap, el.dataset.path);
+                if (target) target.parent[target.key] = el.value;
+            });
+            const active = activePreview.get(seq.id);
+            if (active && active.kf === kf) applySnapshotToRegistry(kf.snapshot, seq.targets[0]);
+        };
+    });
     container.querySelectorAll('input[data-path]').forEach(el => {
         el.oninput = () => {
             const path = el.dataset.path;

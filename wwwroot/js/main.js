@@ -73,7 +73,7 @@ function animate(currentTime) {
     // A bad keyframe or clip must not take the whole render loop (and the broadcast) down.
     try {
         sequencer.update(currentTime / 1000);
-        clipManager.update(delta);
+        clipManager.update(delta, currentTime / 1000);
     } catch (err) {
         if (!animate.reportedError) console.error('Animation update failed:', err);
         animate.reportedError = true;
@@ -88,10 +88,12 @@ function animate(currentTime) {
     }
 
     registry.tickEnvironment(currentTime / 1000);
+    registry.tickAtmosphere(currentTime / 1000);
 
     const cam = getCurrentCamera();
     if (postFx) {
         postFx.setCamera(cam);
+        postFx.setLens(cam === liveCamera ? registry.lensFor(liveCamera) : null);
         postFx.render(delta);
     } else {
         renderer.render(scene, cam);

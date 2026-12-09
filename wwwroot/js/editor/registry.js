@@ -4,6 +4,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { DEV, SCENE_ID } from '../config.js';
 import { getTeamColor, onTeamColorsChange } from '../state/teamColors.js';
 import { setRimLight } from '../scene/rimLight.js';
+import { Atmosphere } from '../scene/atmosphere.js';
 
 // Single source of truth for editable scene objects. Mutations emit change events.
 
@@ -95,6 +96,13 @@ const WORLD_DEFAULTS = {
     rimLightColor: '#ffffff',
     rimLightIntensity: 0.6,
     rimLightSharpness: 3,
+    // Drifting glowing dust (scene/atmosphere.js). Off by default.
+    atmosphereEnabled: false,
+    atmosphereCount: 600,
+    atmosphereColor: '#9fd8ff',
+    atmosphereSize: 0.1,
+    atmosphereOpacity: 0.7,
+    atmosphereSpeed: 1,
     // Distance fog (glTF can't carry Blender volumes/haze). 'Linear' = three.Fog (near/far),
     // 'Exponential' = three.FogExp2 (density). Off by default so existing scenes are unchanged.
     fogEnabled: false,
@@ -116,6 +124,9 @@ const WORLD_DEFAULTS = {
     characterIntroDelay: 0,
     characterOutroDelay: 0
 };
+
+export const LENS_DEFAULTS = { dofBlur: 6, dofMode: 'auto', dofFocus: 10, dofTarget: 'characters' };
+export const LENS_MODES = ['auto', 'fixed', 'follow'];
 
 function newId(prefix) {
     if (crypto && crypto.randomUUID) return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
@@ -226,15 +237,19 @@ class Registry extends EventTarget {
         this.liveCamera = {
             position: [8, 6, 8],
             rotation: [0, 0, 0],
-            fov: 50
+            fov: 50,
+            // Lens / depth of field (used when the Depth of field filter is on). Animatable.
+            // dofMode: 'auto' (focus on what is in frame), 'fixed' (dofFocus distance) or
+            // 'follow' (keep dofTarget in focus: 'characters', 'slot:<id>', 'light:<id>', 'asset:<id>').
+            ...LENS_DEFAULTS
         };
         // Static "committed" mirrors — only mutated by explicit user commits, never by
         // animation. serialize() reads these so playback/scrub can never leak into the
         // saved static state. staticLight/Slot/Asset maps mirror the spec, keyed by id.
         this.staticLiveCamera = {
+            ...this.liveCamera,
             position: [...this.liveCamera.position],
-            rotation: [...this.liveCamera.rotation],
-            fov: this.liveCamera.fov
+            rotation: [...this.liveCamera.rotation]
         };
         this.staticLights = new Map();
         this.staticSlots = new Map();
@@ -267,6 +282,7 @@ class Registry extends EventTarget {
         this.liveCamera.position = vecToArr(liveCamera.position);
         this.liveCamera.rotation = [liveCamera.rotation.x, liveCamera.rotation.y, liveCamera.rotation.z];
         this.liveCamera.fov = liveCamera.fov;
+        this._applyLens();
         if (scene?.background?.getHexString) {
             this.world.backgroundColor = '#' + scene.background.getHexString();
         }
@@ -733,6 +749,7 @@ class Registry extends EventTarget {
                 this.liveCameraRef.fov = partial.fov;
                 this.liveCameraRef.updateProjectionMatrix();
             }
+            this._applyLens();
         }
         this.emit('liveCamera:update', { spec: this.liveCamera, partial });
     }
@@ -805,6 +822,8 @@ class Registry extends EventTarget {
         this._applyFog();
         this._applyFileLights();
         setRimLight(this.world);
+        if (!this._atmosphere && this.scene && this.rendererRef) this._atmosphere = new Atmosphere(this.scene, this.rendererRef);
+        this._atmosphere?.apply(this.world);
         for (const entry of this.lights.values()) {
             if (entry.threeObject.castShadow) {
                 configureShadow(entry.threeObject, entry.spec.extras, this.world);
@@ -883,7 +902,58 @@ class Registry extends EventTarget {
                 cam.fov = this.liveCamera.fov;
                 cam.updateProjectionMatrix();
             }
+            this._applyLens();
         }
+    }
+
+    // The live camera's lens lives on the three.js camera (userData.lens) so animation playback
+    // (which writes the camera directly) and the static spec drive it the same way.
+    _applyLens() {
+        const cam = this.liveCameraRef;
+        if (!cam) return;
+        const s = this.liveCamera;
+        cam.userData.lens = { dofBlur: s.dofBlur, dofMode: s.dofMode, dofFocus: s.dofFocus, dofTarget: s.dofTarget };
+    }
+
+    // Resolved lens for rendering: { blur, focus } where focus is a view-space depth, or 0 for
+    // auto focus. `key` changes whenever the focus subject changes (the filter eases those).
+    lensFor(camera) {
+        const lens = camera?.userData?.lens;
+        if (!lens) return null;
+        const blur = Number.isFinite(lens.dofBlur) ? lens.dofBlur : LENS_DEFAULTS.dofBlur;
+        if (lens.dofMode === 'fixed') return { blur, focus: Math.max(0.1, lens.dofFocus || 0.1), key: 'fixed' };
+        if (lens.dofMode === 'follow') {
+            const p = this._focusPoint(lens.dofTarget);
+            if (p) {
+                camera.updateMatrixWorld();
+                const depth = -p.applyMatrix4(camera.matrixWorldInverse).z;
+                return { blur, focus: Math.max(0.1, depth), key: 'follow:' + lens.dofTarget };
+            }
+        }
+        return { blur, focus: 0, key: 'auto' };
+    }
+
+    _focusPoint(target) {
+        const v = new THREE.Vector3();
+        if (!target || target === 'characters') {
+            const slots = this.listSlots();
+            if (!slots.length) return null;
+            for (const s of slots) v.add(new THREE.Vector3(...s.position));
+            return v.divideScalar(slots.length).add(new THREE.Vector3(0, 1.25, 0));
+        }
+        if (target.startsWith('slot:')) {
+            const s = this.slots.get(target.slice(5));
+            return s ? v.set(...s.position).add(new THREE.Vector3(0, 1.25, 0)) : null;
+        }
+        if (target.startsWith('light:')) {
+            const e = this.lights.get(target.slice(6));
+            return e ? e.threeObject.getWorldPosition(v) : null;
+        }
+        if (target.startsWith('asset:')) {
+            const e = this.assets.get(target.slice(6));
+            return e?.root ? e.root.getWorldPosition(v) : null;
+        }
+        return null;
     }
 
     // ---------- Shadow budget ----------
@@ -1018,6 +1088,11 @@ class Registry extends EventTarget {
     // Recapture on the next frame (scene .glb or assets loaded, "Capture now").
     markEnvironmentDirty() {
         this._sceneEnvDirty = true;
+        this._atmosphere?.invalidateBounds();   // stage content changed: refit the dust volume
+    }
+
+    tickAtmosphere(nowSeconds) {
+        this._atmosphere?.update(nowSeconds);
     }
 
     _captureSceneEnvironment() {
@@ -1284,6 +1359,15 @@ class Registry extends EventTarget {
         }
         if (data.liveCamera) {
             this.updateLiveCamera(data.liveCamera);
+            // Lens settings used to live on the Depth of field filter: carry them over.
+            if (!('dofMode' in data.liveCamera)) {
+                const f = (this.world.postFx || []).find(x => x?.type === 'depthOfField');
+                if (f) this.updateLiveCamera({
+                    dofBlur: f.blur ?? LENS_DEFAULTS.dofBlur,
+                    dofMode: f.focusDistance > 0 ? 'fixed' : 'auto',
+                    dofFocus: f.focusDistance > 0 ? f.focusDistance : LENS_DEFAULTS.dofFocus
+                });
+            }
         }
         this._commitStatic();
     }

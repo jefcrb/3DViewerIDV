@@ -5,6 +5,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { DepthOfFieldPass } from './depthOfField.js';
 
 // Screen-space post-processing pipeline. World settings drive an ordered list of enabled
 // filter passes that sit between the scene render and the sRGB output pass.
@@ -143,6 +144,35 @@ const COLOR_GRADE_SHADER = {
         }`
 };
 
+// Film grain in linear light (before tone mapping): luminance-weighted, so shadows get a little
+// grain and highlights stay clean. uTime is advanced every frame by PostFxPipeline.render.
+const FILM_GRAIN_SHADER = {
+    uniforms: {
+        tDiffuse: { value: null },
+        uIntensity: { value: 0.35 },
+        uSize: { value: 1.5 },
+        uTime: { value: 0 },
+        uResolution: { value: new THREE.Vector2(1, 1) }
+    },
+    vertexShader: FULLSCREEN_VERTEX,
+    fragmentShader: /* glsl */`
+        uniform sampler2D tDiffuse;
+        uniform float uIntensity;
+        uniform float uSize;
+        uniform float uTime;
+        uniform vec2 uResolution;
+        varying vec2 vUv;
+        float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+        void main() {
+            vec4 c = texture2D(tDiffuse, vUv);
+            vec2 cell = floor(vUv * uResolution / max(uSize, 1.0));
+            float n = hash(cell + fract(uTime * 7.31) * 113.0) - 0.5;
+            float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+            float amount = uIntensity * 0.25 * (0.35 + 0.65 * (1.0 - smoothstep(0.0, 1.0, l)));
+            gl_FragColor = vec4(max(c.rgb * (1.0 + n * amount * 2.0) + n * amount * 0.04, 0.0), c.a);
+        }`
+};
+
 // Metadata for the world panel UI — one entry per user-selectable filter type.
 // Shader filters map params onto `u<Param>` uniforms; others provide create()/apply().
 
@@ -199,6 +229,26 @@ export const FILTER_TYPES = {
             { key: 'tint', min: -1, max: 1, step: 0.01, precision: 2 }
         ]
     },
+    filmGrain: {
+        label: 'Film grain',
+        defaults: { intensity: 0.35, size: 1.5 },
+        params: [
+            { key: 'intensity', min: 0, max: 1, step: 0.01, precision: 2 },
+            { key: 'size', min: 1, max: 4, step: 0.1, precision: 1 }
+        ]
+    },
+    depthOfField: {
+        label: 'Depth of field',
+        // Always runs first (it needs the scene depth). Blur and focus come from the live
+        // camera's lens (Camera tab, animatable); these are the shared quality settings.
+        // focusPointY: where auto focus measures, as a fraction of the frame height.
+        defaults: { focusRange: 2, focusPointY: 0.5 },
+        params: [
+            { key: 'focusRange', min: 0, max: 20, step: 0.25, precision: 2 },
+            { key: 'focusPointY', min: 0.1, max: 0.9, step: 0.01, precision: 2 }
+        ],
+        create: (ctx) => new DepthOfFieldPass(ctx.camera)
+    },
     ambientOcclusion: {
         label: 'Ambient occlusion',
         // Screen-space AO (GTAO): darkens creases and contact areas, e.g. under characters.
@@ -223,6 +273,7 @@ function buildPass(type, ctx) {
         case 'chromaticAberration': return new ShaderPass(CHROMATIC_ABERRATION_SHADER);
         case 'vignette':            return new ShaderPass(VIGNETTE_SHADER);
         case 'colorGrade':          return new ShaderPass(COLOR_GRADE_SHADER);
+        case 'filmGrain':           return new ShaderPass(FILM_GRAIN_SHADER);
         default: return null;
     }
 }
@@ -251,6 +302,11 @@ export class PostFxPipeline {
         this.outputPass = new OutputPass();
         this.composer.addPass(this.renderPass);
         this.composer.addPass(this.outputPass);
+        // Keep the scene depth with the colour so depth-based filters (depth of field) can read it.
+        for (const rt of [this.composer.renderTarget1, this.composer.renderTarget2]) {
+            rt.depthTexture = new THREE.DepthTexture(1, 1);
+            rt.depthTexture.type = THREE.UnsignedIntType;
+        }
         this.filterPasses = [];
         this._structureKey = '';
         // Reused width/height buffer for uResolution uniforms.
@@ -271,14 +327,16 @@ export class PostFxPipeline {
     setCamera(camera) {
         this.renderPass.camera = camera;
         // AO reads depth/normals from its own camera reference.
-        for (const p of this.filterPasses) if (p.isGTAOPass || p instanceof GTAOPass) p.camera = camera;
+        for (const p of this.filterPasses) if (p.isGTAOPass || p instanceof GTAOPass || p.isDepthOfFieldPass) p.camera = camera;
     }
 
     // Rebuild the middle pass chain from a spec array. Base RenderPass and OutputPass are
     // preserved as the first/last passes. Called on world:update whenever postFx changes.
     applyFilters(specs) {
         if (!Array.isArray(specs)) specs = [];
-        const enabled = specs.filter(s => s && s.enabled !== false && FILTER_TYPES[s.type]);
+        // Depth of field reads the RenderPass depth, so it always goes first.
+        const allEnabled = specs.filter(s => s && s.enabled !== false && FILTER_TYPES[s.type]);
+        const enabled = [...allEnabled.filter(s => s.type === 'depthOfField'), ...allEnabled.filter(s => s.type !== 'depthOfField')];
         // Any world change calls this (e.g. dragging the exposure slider). Only rebuild when the
         // list of passes changed; otherwise just push the new parameters (bloom/AO own render
         // targets that are expensive to recreate every frame).
@@ -296,8 +354,7 @@ export class PostFxPipeline {
         this.filterPasses = [];
         // Insert enabled passes between RenderPass (index 0) and OutputPass (index 1).
         let insertAt = 1;
-        for (const spec of specs) {
-            if (!spec || spec.enabled === false) continue;
+        for (const spec of enabled) {
             const pass = buildPass(spec.type, { scene: this.scene, camera: this.renderPass.camera, size: this._size });
             if (!pass) continue;
             applyParams(pass, spec);
@@ -313,7 +370,14 @@ export class PostFxPipeline {
         return this.filterPasses.length > 0;
     }
 
+    // Lens for depth of field: registry.lensFor(camera) for the live camera, null otherwise.
+    setLens(lens) {
+        for (const p of this.filterPasses) if (p.isDepthOfFieldPass) p.lens = lens;
+    }
+
     render(delta) {
+        this._time = (this._time || 0) + delta;
+        for (const p of this.filterPasses) if (p.uniforms?.uTime) p.uniforms.uTime.value = this._time;
         this.composer.render(delta);
     }
 }

@@ -80,6 +80,10 @@ const PROP_KINDS = {
     target: 'vec3',
     rotation: 'vec3-slerp',
     fov: 'number',
+    dofBlur: 'number',
+    dofFocus: 'number',
+    dofMode: 'step',
+    dofTarget: 'step',
     intensity: 'number',
     opacity: 'number',
     penumbra: 'number',
@@ -150,6 +154,7 @@ function interpolateTrackValue(kind, a, b, t) {
         case 'number': return lerp(a, b, t);
         case 'color': return lerpHexColor(a, b, t);
         case 'extras': return lerpExtras(a, b, t);
+        case 'step': return t < 1 ? a : b;          // hold until the next keyframe
         default: return t < 0.5 ? a : b;
     }
 }
@@ -239,7 +244,8 @@ function captureLiveCamera() {
     return {
         position: [cam.position.x, cam.position.y, cam.position.z],
         rotation: [cam.rotation.x, cam.rotation.y, cam.rotation.z],
-        fov: cam.fov
+        fov: cam.fov,
+        ...(cam.userData.lens || {})
     };
 }
 
@@ -286,7 +292,8 @@ export function availableTargets() {
 // -------- Snapshot ↔ Track helpers --------
 
 const SLOT_PROPS = ['position', 'rotation', 'scale'];
-const CAMERA_PROPS = ['position', 'rotation', 'fov'];
+const CAMERA_PROPS = ['position', 'rotation', 'fov', 'dofBlur', 'dofFocus', 'dofMode', 'dofTarget'];
+const LENS_PROPS = ['dofBlur', 'dofFocus', 'dofMode', 'dofTarget'];
 const LIGHT_PROPS = ['position', 'target', 'intensity', 'color', 'extras'];
 // Spot-only: penumbra + coneOpacity get their own channels so they can be scrubbed independently.
 const LIGHT_PROPS_SPOT = ['position', 'target', 'intensity', 'color', 'extras', 'penumbra', 'coneOpacity'];
@@ -406,6 +413,11 @@ function applyLiveCameraSnapshot(vals) {
     if (vals.fov != null && Math.abs(cam.fov - vals.fov) > 0.001) {
         cam.fov = vals.fov;
         cam.updateProjectionMatrix();
+    }
+    if (LENS_PROPS.some(k => vals[k] != null)) {
+        const lens = { ...(cam.userData.lens || {}) };
+        for (const k of LENS_PROPS) if (vals[k] != null) lens[k] = vals[k];
+        cam.userData.lens = lens;
     }
 }
 
@@ -817,7 +829,8 @@ class Sequencer extends EventTarget {
             registry.updateLiveCamera({
                 position: values.position || [0, 0, 0],
                 rotation: values.rotation || [0, 0, 0],
-                fov: values.fov ?? 50
+                fov: values.fov ?? 50,
+                ...Object.fromEntries(LENS_PROPS.filter(k => values[k] != null).map(k => [k, values[k]]))
             });
             return true;
         }

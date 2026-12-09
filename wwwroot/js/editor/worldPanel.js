@@ -267,6 +267,32 @@ export function renderWorldPanel() {
             </div>
         </div>
         <div class="editor-row">
+            <div class="row-head"><strong>${t('world.atmosphere')}</strong></div>
+            <div class="row-body">
+                <label><input type="checkbox" id="worldAtmoEnabled" ${w.atmosphereEnabled ? 'checked' : ''}> ${t('world.atmosphereEnabled')}</label>
+                ${w.atmosphereEnabled ? `
+                <label>${t('world.atmoColor')}
+                    <input type="color" id="worldAtmoColor" value="${w.atmosphereColor}">
+                </label>
+                <label class="slider-row">${t('world.atmoCount')}
+                    <input type="range" id="worldAtmoCount" min="50" max="3000" step="50" value="${w.atmosphereCount}">
+                    <span id="worldAtmoCountValue">${Number(w.atmosphereCount).toFixed(0)}</span>
+                </label>
+                <label class="slider-row">${t('world.atmoSize')}
+                    <input type="range" id="worldAtmoSize" min="0.02" max="0.4" step="0.01" value="${w.atmosphereSize}">
+                    <span id="worldAtmoSizeValue">${Number(w.atmosphereSize).toFixed(2)}</span>
+                </label>
+                <label class="slider-row">${t('world.atmoOpacity')}
+                    <input type="range" id="worldAtmoOpacity" min="0" max="2" step="0.01" value="${w.atmosphereOpacity}">
+                    <span id="worldAtmoOpacityValue">${Number(w.atmosphereOpacity).toFixed(2)}</span>
+                </label>
+                <label class="slider-row">${t('world.atmoSpeed')}
+                    <input type="range" id="worldAtmoSpeed" min="0" max="4" step="0.05" value="${w.atmosphereSpeed}">
+                    <span id="worldAtmoSpeedValue">${Number(w.atmosphereSpeed).toFixed(2)}</span>
+                </label>` : ''}
+            </div>
+        </div>
+        <div class="editor-row">
             <div class="row-head"><strong>${t('world.fog')}</strong></div>
             <div class="row-body">
                 <label><input type="checkbox" id="worldFogEnabled" ${w.fogEnabled ? 'checked' : ''}> ${t('world.fogEnabled')}</label>
@@ -448,6 +474,21 @@ export function renderWorldPanel() {
     if (rimColor) {
         rimColor.oninput = () => registry.updateWorld({ rimLightColor: rimColor.value });
         for (const [id, key, digits] of [['worldRimIntensity', 'rimLightIntensity', 2], ['worldRimSharpness', 'rimLightSharpness', 1]]) {
+            const input = pane.querySelector('#' + id);
+            input.oninput = () => {
+                pane.querySelector(`#${id}Value`).textContent = parseFloat(input.value).toFixed(digits);
+                registry.updateWorld({ [key]: parseFloat(input.value) });
+            };
+        }
+    }
+    pane.querySelector('#worldAtmoEnabled').onchange = (e) => {
+        registry.updateWorld({ atmosphereEnabled: e.target.checked });
+        renderWorldPanel();
+    };
+    const atmoColor = pane.querySelector('#worldAtmoColor');
+    if (atmoColor) {
+        atmoColor.oninput = () => registry.updateWorld({ atmosphereColor: atmoColor.value });
+        for (const [id, key, digits] of [['worldAtmoCount', 'atmosphereCount', 0], ['worldAtmoSize', 'atmosphereSize', 2], ['worldAtmoOpacity', 'atmosphereOpacity', 2], ['worldAtmoSpeed', 'atmosphereSpeed', 2]]) {
             const input = pane.querySelector('#' + id);
             input.oninput = () => {
                 pane.querySelector(`#${id}Value`).textContent = parseFloat(input.value).toFixed(digits);

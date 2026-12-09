@@ -28,6 +28,7 @@ Instructions for an AI (or a person) building stages and props in Blender, usual
 | Alpha (Blend/Clip) | ✅ works, keep it rare (sorting cost) |
 | Object/armature/shape-key animation (actions) | ✅ becomes a "built-in clip" the user can trigger |
 | Many objects animated together (e.g. floating particles) | ✅ as **one** clip: push each object's action into an NLA track with the **same track name** and export with `export_animation_mode='NLA_TRACKS'`. Otherwise every object becomes its own clip |
+| Rest pose with NLA export | ⚠️ `NLA_TRACKS` export writes each animated object's **first animation frame** as its rest pose (the exported frame is ignored). For a "rises from the ground" clip that means the objects sit underground in the editor and before the clip plays. Patch the node `translation`/`rotation`/`scale` in the .glb JSON to the final pose afterwards |
 | Draco mesh compression | ✅ supported (decoder bundled) |
 | **Procedural textures** (Noise, Voronoi, Wave, Musgrave/…), **Color Ramp**, **Bump** node, Math chains | ❌ dropped, material becomes **flat white/grey**. **Bake them** (§5) |
 | **Mix Shader**, Glass/Translucent/Toon BSDF, Shader to RGB | ❌ falls back to a default material |
