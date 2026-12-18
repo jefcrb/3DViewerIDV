@@ -178,6 +178,12 @@ function fireDiffEvents(jsonData) {
     if (anyPickingEnded) fire('survivor_any_picking_ended', {});
 }
 
+let resyncSlots = () => {};
+
+export function resyncCharacterSlots() {
+    resyncSlots();
+}
+
 export function setupCharacterAPI(scene) {
     window.loadCharactersJson = function(jsonData) {
         console.log('Received character data from backend:', jsonData);
@@ -189,6 +195,12 @@ export function setupCharacterAPI(scene) {
         // Fire triggers up-front so pickDelay only delays the model load, not the animation.
         fireDiffEvents(jsonData);
 
+        applyPicksToSlots(jsonData);
+    };
+
+    // Loads/removes models so each slot shows its pick. A role without a slot in the Characters
+    // tab has no position and counts as empty, so its character never shows.
+    function applyPicksToSlots(jsonData) {
         if (sceneState.sceneLoaded) {
             hideDummyModels(sceneState.dummyModels);
         }
@@ -196,7 +208,7 @@ export function setupCharacterAPI(scene) {
         const hunterTransform = sceneState.characterPositions.hunter;
         const survivorTransforms = sceneState.characterPositions.survivors;
 
-        const hunterUrl = (jsonData.hunter && jsonData.hunter.hasModel)
+        const hunterUrl = (hunterTransform && jsonData.hunter && jsonData.hunter.hasModel)
             ? jsonData.hunter.modelPath + jsonData.hunter.modelFile
             : null;
 
@@ -213,7 +225,7 @@ export function setupCharacterAPI(scene) {
                 });
                 console.log('Removed old hunter');
             }
-            if (hunterUrl && hunterTransform) {
+            if (hunterUrl) {
                 scheduleLoad('hunter', () => loadCharacterModel(
                     scene, hunterUrl, jsonData.hunter.name, hunterTransform, 'hunter', -1
                 ));
@@ -226,7 +238,7 @@ export function setupCharacterAPI(scene) {
             jsonData.survivors.forEach((survivor, index) => {
                 if (index >= 4) return;
 
-                const survivorUrl = (survivor && survivor.hasModel)
+                const survivorUrl = (survivorTransforms[index] && survivor && survivor.hasModel)
                     ? survivor.modelPath + survivor.modelFile
                     : null;
 
@@ -243,7 +255,7 @@ export function setupCharacterAPI(scene) {
                         });
                         console.log(`Removed old survivor at position ${index}`);
                     }
-                    if (survivorUrl && survivorTransforms[index]) {
+                    if (survivorUrl) {
                         scheduleLoad(`survivor_${index + 1}`, () => loadCharacterModel(
                             scene, survivorUrl, survivor.name, survivorTransforms[index], 'survivor', index
                         ));
@@ -268,7 +280,10 @@ export function setupCharacterAPI(scene) {
                 console.log(`Removed survivor at position ${i} (no longer in data)`);
             }
         }
-    };
+    }
+
+    // Slot added/removed in the Characters tab: show or hide that slot's current pick.
+    resyncSlots = () => { if (lastJson) applyPicksToSlots(lastJson); };
 
     window.loadHunterFromJson = window.loadCharactersJson;
     if (DEV) onEditorPreviewChange(() => refreshEditorPicks());

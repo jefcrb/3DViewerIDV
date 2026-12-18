@@ -209,24 +209,15 @@ export function loadBlenderScene(scene, liveCamera) {
     });
 }
 
-// Layers registry slot overrides over dummy defaults and nudges loaded models to match.
+// Character positions come only from the registry's slots and nudge loaded models to match. A role
+// without a slot gets null (no fallback to the scene's dummies): its character is not shown.
 export function applyRegistrySlotsToCharacterPositions(registry) {
     const fromRegistry = registry.resolveCharacterPositions();
-    const updates = { hunter: null, survivors: [null, null, null, null] };
+    const updates = fromRegistry;
 
-    if (fromRegistry.hunter) {
-        state.characterPositions.hunter = fromRegistry.hunter;
-        updates.hunter = fromRegistry.hunter;
-    } else if (state.dummyTransforms.hunter) {
-        state.characterPositions.hunter = state.dummyTransforms.hunter;
-    }
+    state.characterPositions.hunter = fromRegistry.hunter;
     for (let i = 0; i < 4; i++) {
-        if (fromRegistry.survivors[i]) {
-            state.characterPositions.survivors[i] = fromRegistry.survivors[i];
-            updates.survivors[i] = fromRegistry.survivors[i];
-        } else if (state.dummyTransforms.survivors[i]) {
-            state.characterPositions.survivors[i] = state.dummyTransforms.survivors[i];
-        }
+        state.characterPositions.survivors[i] = fromRegistry.survivors[i];
     }
 
     const applyLive = (model, t) => applySlotTransform(model, t);

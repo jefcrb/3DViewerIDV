@@ -27,7 +27,7 @@ import {
 } from './scene/loader.js';
 import { loadCustomScales, state as characterState } from './characters/loader.js';
 import { setTransitionConfig } from './characters/transitions.js';
-import { setupCharacterAPI, fireSceneLoaded, refreshEditorPicks } from './characters/api.js';
+import { setupCharacterAPI, fireSceneLoaded, refreshEditorPicks, resyncCharacterSlots } from './characters/api.js';
 import { loadSettings } from './storage/settingsStorage.js';
 import { registry } from './editor/registry.js';
 import { sequencer } from './animation/sequencer.js';
@@ -173,7 +173,9 @@ function animate(currentTime) {
             registry.liveCamera.fov = liveCamera.fov;
         }
 
-        if (registry.slots.size === 0) {
+        // Only scenes that never saved a slot list get the defaults; an empty saved list means the
+        // user removed every slot, and those characters must stay hidden.
+        if (registry.slots.size === 0 && !Array.isArray(settings?.editor?.slots)) {
             registry.seedDefaultSlots(sceneState.dummyTransforms);
         }
 
@@ -184,8 +186,12 @@ function animate(currentTime) {
         registry._commitStatic();
 
         registry.addEventListener('slots:update', () => applyRegistrySlotsToCharacterPositions(registry));
-        registry.addEventListener('slots:add', () => applyRegistrySlotsToCharacterPositions(registry));
-        registry.addEventListener('slots:remove', () => applyRegistrySlotsToCharacterPositions(registry));
+        for (const ev of ['slots:add', 'slots:remove']) {
+            registry.addEventListener(ev, () => {
+                applyRegistrySlotsToCharacterPositions(registry);
+                resyncCharacterSlots();
+            });
+        }
 
         setupCharacterAPI(scene);
 
