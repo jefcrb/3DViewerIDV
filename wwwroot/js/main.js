@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { DEV, DEV_DATA, SCENE_DISPLAY_NAME } from './config.js';
+import { DEV, SCENE_DISPLAY_NAME } from './config.js';
 
 // Tab title = scene name only, so multi-scene work is easy to navigate.
 document.title = SCENE_DISPLAY_NAME;
@@ -25,9 +25,9 @@ import {
     applyRegistrySlotsToCharacterPositions,
     state as sceneState
 } from './scene/loader.js';
-import { loadCustomScales, preloadAllModels, state as characterState } from './characters/loader.js';
+import { loadCustomScales, state as characterState } from './characters/loader.js';
 import { setTransitionConfig } from './characters/transitions.js';
-import { setupCharacterAPI, fireSceneLoaded } from './characters/api.js';
+import { setupCharacterAPI, fireSceneLoaded, refreshEditorPicks, resyncCharacterSlots } from './characters/api.js';
 import { loadSettings } from './storage/settingsStorage.js';
 import { registry } from './editor/registry.js';
 import { sequencer } from './animation/sequencer.js';
@@ -35,9 +35,10 @@ import { clipManager } from './animation/clips.js';
 import { PostFxPipeline } from './scene/postFx.js';
 import { initPerfMonitor, updatePerfMonitor } from './perf/statsMonitor.js';
 import { t } from './i18n.js';
+import { migrateChains } from './animation/triggers.js';
 
 const canvas = document.getElementById('renderCanvas');
-const clock = new THREE.Clock();
+const timer = new THREE.Timer();
 
 let renderer, scene, editorCamera, liveCamera, editorControls, cameraHelper, postFx;
 
@@ -59,7 +60,8 @@ function animate(currentTime) {
     if (elapsed < MIN_FRAME_TIME) return;
     lastFrameTime = currentTime - (elapsed % MIN_FRAME_TIME);
 
-    const delta = clock.getDelta();
+    timer.update(currentTime);
+    const delta = timer.getDelta();
 
     if (characterState.loadedCharacters.hunter?.mixer) {
         characterState.loadedCharacters.hunter.mixer.update(delta);
@@ -68,8 +70,14 @@ function animate(currentTime) {
         if (survivor?.mixer) survivor.mixer.update(delta);
     });
 
-    sequencer.update(currentTime / 1000);
-    clipManager.update(delta);
+    // A bad keyframe or clip must not take the whole render loop (and the broadcast) down.
+    try {
+        sequencer.update(currentTime / 1000);
+        clipManager.update(delta, currentTime / 1000);
+    } catch (err) {
+        if (!animate.reportedError) console.error('Animation update failed:', err);
+        animate.reportedError = true;
+    }
 
     if (editorControls && editorControls.enabled) {
         editorControls.update();
@@ -79,9 +87,14 @@ function animate(currentTime) {
         cameraHelper.update();
     }
 
+    registry.tickEnvironment(currentTime / 1000);
+    registry.tickAtmosphere(currentTime / 1000);
+
     const cam = getCurrentCamera();
     if (postFx) {
         postFx.setCamera(cam);
+        postFx.setLens(cam === liveCamera ? registry.lensFor(liveCamera) : null);
+        postFx.setFlares(registry.listFlares(cam), cam);
         postFx.render(delta);
     } else {
         renderer.render(scene, cam);
@@ -103,6 +116,7 @@ function animate(currentTime) {
         cameraHelper = createLiveCameraHelper(liveCamera);
         // TransformControls needs its target in the scene graph
         scene.add(liveCamera);
+        cameraHelper.userData.editorOnly = true;
         scene.add(cameraHelper);
 
         postFx = new PostFxPipeline(renderer, scene, liveCamera);
@@ -147,6 +161,7 @@ function animate(currentTime) {
         const hadSavedLiveCamera = !!settings?.editor?.liveCamera;
         try {
             await loadBlenderScene(scene, hadSavedLiveCamera ? null : liveCamera);
+            registry.markEnvironmentDirty();
             await loadCustomScales();
         } catch (error) {
             console.error('Blender scene loading failed:', error);
@@ -159,7 +174,9 @@ function animate(currentTime) {
             registry.liveCamera.fov = liveCamera.fov;
         }
 
-        if (registry.slots.size === 0) {
+        // Only scenes that never saved a slot list get the defaults; an empty saved list means the
+        // user removed every slot, and those characters must stay hidden.
+        if (registry.slots.size === 0 && !Array.isArray(settings?.editor?.slots)) {
             registry.seedDefaultSlots(sceneState.dummyTransforms);
         }
 
@@ -170,8 +187,12 @@ function animate(currentTime) {
         registry._commitStatic();
 
         registry.addEventListener('slots:update', () => applyRegistrySlotsToCharacterPositions(registry));
-        registry.addEventListener('slots:add', () => applyRegistrySlotsToCharacterPositions(registry));
-        registry.addEventListener('slots:remove', () => applyRegistrySlotsToCharacterPositions(registry));
+        for (const ev of ['slots:add', 'slots:remove']) {
+            registry.addEventListener(ev, () => {
+                applyRegistrySlotsToCharacterPositions(registry);
+                resyncCharacterSlots();
+            });
+        }
 
         setupCharacterAPI(scene);
 
@@ -183,6 +204,7 @@ function animate(currentTime) {
         if (settings?.editor?.clips) {
             clipManager.hydrate(settings.editor.clips);
         }
+        migrateChains();
 
         if (DEV) {
             const editorMod = await import('./editor/editorMode.js');
@@ -201,19 +223,13 @@ function animate(currentTime) {
             setupFeedbackTab();
         }
 
-        preloadAllModels().catch(err => {
-            console.warn('Model preload encountered errors:', err);
-        });
-
-        animate();
+        requestAnimationFrame(animate);
 
         requestAnimationFrame(() => fireSceneLoaded());
 
         if (DEV) {
             console.log('DEV MODE: Enabled');
-            setTimeout(() => {
-                if (window.loadCharactersJson) window.loadCharactersJson(DEV_DATA);
-            }, 500);
+            setTimeout(() => refreshEditorPicks(), 500);
         }
     } catch (error) {
         console.error('Fatal initialization error:', error);
@@ -227,26 +243,29 @@ function setupFeedbackTab() {
     if (!tab) return;
 
     document.getElementById('feedbackSummary').textContent = t('feedback.summary');
+    document.getElementById('feedbackWechatLabel').textContent = t('feedback.wechat');
     document.getElementById('feedbackDiscordLabel').textContent = t('feedback.discord');
     document.getElementById('feedbackGithubLink').textContent = t('feedback.github');
 
-    const userCode = document.getElementById('feedbackDiscordUser');
-    userCode.title = t('feedback.copyTitle');
+    // Click a username to copy it.
+    for (const [userId, copiedId] of [['feedbackWechatUser', 'feedbackWechatCopied'], ['feedbackDiscordUser', 'feedbackCopied']]) {
+        const userCode = document.getElementById(userId);
+        userCode.title = t('feedback.copyTitle');
+        const copied = document.getElementById(copiedId);
+        copied.textContent = t('feedback.copied');
 
-    const copied = document.getElementById('feedbackCopied');
-    copied.textContent = t('feedback.copied');
-
-    let copiedTimeout = null;
-    userCode.addEventListener('click', async () => {
-        try {
-            await navigator.clipboard.writeText(userCode.textContent);
-            copied.classList.add('show');
-            clearTimeout(copiedTimeout);
-            copiedTimeout = setTimeout(() => copied.classList.remove('show'), 1500);
-        } catch (err) {
-            console.warn('Clipboard write failed:', err);
-        }
-    });
+        let copiedTimeout = null;
+        userCode.addEventListener('click', async () => {
+            try {
+                await navigator.clipboard.writeText(userCode.textContent);
+                copied.classList.add('show');
+                clearTimeout(copiedTimeout);
+                copiedTimeout = setTimeout(() => copied.classList.remove('show'), 1500);
+            } catch (err) {
+                console.warn('Clipboard write failed:', err);
+            }
+        });
+    }
 
     tab.style.display = 'block';
 }

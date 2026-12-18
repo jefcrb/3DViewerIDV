@@ -54,13 +54,14 @@ export function getRendererSettings() {
     const shadowMapTypeMap = {
         'Basic': THREE.BasicShadowMap,
         'PCF': THREE.PCFShadowMap,
-        'PCFSoft': THREE.PCFSoftShadowMap,
+        // Removed in three r180+; PCF with shadow.radius gives soft shadows now.
+        'PCFSoft': THREE.PCFShadowMap,
         'VSM': THREE.VSMShadowMap
     };
 
     return {
         toneMapping: toneMappingMap[config.toneMapping] || THREE.ACESFilmicToneMapping,
         toneMappingExposure: config.toneMappingExposure,
-        shadowMapType: shadowMapTypeMap[config.shadowMapType] || THREE.PCFSoftShadowMap
+        shadowMapType: shadowMapTypeMap[config.shadowMapType] || THREE.PCFShadowMap
     };
 }

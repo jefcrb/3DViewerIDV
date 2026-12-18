@@ -1,7 +1,10 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createGLTFLoader } from '../scene/gltfLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { DEV, SCENE_ID } from '../config.js';
 import { getTeamColor, onTeamColorsChange } from '../state/teamColors.js';
+import { setRimLight } from '../scene/rimLight.js';
+import { Atmosphere } from '../scene/atmosphere.js';
 
 // Single source of truth for editable scene objects. Mutations emit change events.
 
@@ -28,7 +31,6 @@ const SHADOW_DEFAULTS = {
 export const SHADOW_MAP_TYPES = {
     Basic: 0,
     PCF: 1,
-    PCFSoft: 2,
     VSM: 3
 };
 
@@ -36,6 +38,19 @@ export const SKYBOX_MAPPINGS = {
     Equirectangular: THREE.EquirectangularReflectionMapping,
     UV: THREE.UVMapping
 };
+
+// Image-based lighting source for PBR materials. Without one, metallic surfaces have
+// nothing to reflect and render black. 'Skybox' reuses an equirectangular skybox image;
+// it falls back to 'Studio' when no usable skybox is set.
+export const ENVIRONMENT_MODES = ['None', 'Studio', 'Skybox', 'Scene'];
+
+// Lights baked into the scene .glb or uploaded assets. Blender exports physical units
+// (lux / candela, ~683x Blender's watts), orders of magnitude above the editor's lights, so
+// they're off by default and fileLightsIntensity is relative to Blender's own strength values.
+const LUMENS_PER_WATT = 683;
+// Pre-0.11 builds always showed them at raw x 0.3; scenes saved back then keep that look.
+const LEGACY_FILE_LIGHTS_INTENSITY = 0.3 * LUMENS_PER_WATT;
+export const FILE_LIGHTS_INTENSITY_RANGE = [0.01, 300];
 
 export const TONE_MAPPING_TYPES = {
     None: THREE.NoToneMapping,
@@ -61,7 +76,7 @@ const WORLD_DEFAULTS = {
     // canvas renders transparent (for OBS browser sources).
     transparentBackground: false,
     shadowsEnabled: true,
-    shadowMapType: 'PCFSoft',
+    shadowMapType: 'PCF',
     shadowMapSize: SHADOW_DEFAULTS.mapSize,
     shadowBias: SHADOW_DEFAULTS.bias,
     shadowNormalBias: SHADOW_DEFAULTS.normalBias,
@@ -71,6 +86,34 @@ const WORLD_DEFAULTS = {
     directionalShadowFar: SHADOW_DEFAULTS.far,
     toneMapping: 'ACESFilmic',
     toneMappingExposure: 1.0,
+    // New scenes get studio reflections so metallic materials don't render black.
+    environment: 'Studio',
+    environmentIntensity: 0.4,
+    // 'Scene' environment: captures of the stage around the characters per second (0 = once).
+    environmentRefreshRate: 2,
+    // Fresnel edge glow on characters (scene/rimLight.js).
+    rimLightEnabled: false,
+    rimLightColor: '#ffffff',
+    rimLightIntensity: 0.6,
+    rimLightSharpness: 3,
+    // Drifting glowing dust (scene/atmosphere.js). Off by default.
+    atmosphereEnabled: false,
+    atmosphereCount: 600,
+    atmosphereColor: '#9fd8ff',
+    atmosphereSize: 0.1,
+    atmosphereOpacity: 0.7,
+    atmosphereSpeed: 1,
+    // Distance fog (glTF can't carry Blender volumes/haze). 'Linear' = three.Fog (near/far),
+    // 'Exponential' = three.FogExp2 (density). Off by default so existing scenes are unchanged.
+    fogEnabled: false,
+    fogType: 'Linear',
+    fogColor: '#b9b4c4',
+    fogMatchSkybox: true, // use the skybox colour so fogged geometry blends into the sky
+    fogNear: 20,
+    fogFar: 150,
+    fogDensity: 0.01,
+    fileLightsEnabled: false,
+    fileLightsIntensity: 1.0,
     // Ordered post-processing filter stack; each: { type, enabled, ...params }.
     // Passes are applied top-to-bottom between the scene RenderPass and OutputPass.
     postFx: [],
@@ -81,6 +124,9 @@ const WORLD_DEFAULTS = {
     characterIntroDelay: 0,
     characterOutroDelay: 0
 };
+
+export const LENS_DEFAULTS = { dofBlur: 6, dofMode: 'auto', dofFocus: 10, dofTarget: 'characters' };
+export const LENS_MODES = ['auto', 'fixed', 'follow'];
 
 function newId(prefix) {
     if (crypto && crypto.randomUUID) return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
@@ -185,18 +231,25 @@ class Registry extends EventTarget {
         this.lights = new Map();
         this.slots = new Map();
         this.assets = new Map();
+        this.fileLights = [];
+        // Lights whose shadow was switched off because the GPU ran out of texture units.
+        this.shadowLimited = new Set();
         this.liveCamera = {
             position: [8, 6, 8],
             rotation: [0, 0, 0],
-            fov: 50
+            fov: 50,
+            // Lens / depth of field (used when the Depth of field filter is on). Animatable.
+            // dofMode: 'auto' (focus on what is in frame), 'fixed' (dofFocus distance) or
+            // 'follow' (keep dofTarget in focus: 'characters', 'slot:<id>', 'light:<id>', 'asset:<id>').
+            ...LENS_DEFAULTS
         };
         // Static "committed" mirrors — only mutated by explicit user commits, never by
         // animation. serialize() reads these so playback/scrub can never leak into the
         // saved static state. staticLight/Slot/Asset maps mirror the spec, keyed by id.
         this.staticLiveCamera = {
+            ...this.liveCamera,
             position: [...this.liveCamera.position],
-            rotation: [...this.liveCamera.rotation],
-            fov: this.liveCamera.fov
+            rotation: [...this.liveCamera.rotation]
         };
         this.staticLights = new Map();
         this.staticSlots = new Map();
@@ -225,9 +278,11 @@ class Registry extends EventTarget {
         this.scene = scene;
         this.liveCameraRef = liveCamera;
         this.rendererRef = renderer;
+        if (renderer?.debug) renderer.debug.onShaderError = (gl, program, vs, fs) => this._onShaderError(gl, program, vs, fs);
         this.liveCamera.position = vecToArr(liveCamera.position);
         this.liveCamera.rotation = [liveCamera.rotation.x, liveCamera.rotation.y, liveCamera.rotation.z];
         this.liveCamera.fov = liveCamera.fov;
+        this._applyLens();
         if (scene?.background?.getHexString) {
             this.world.backgroundColor = '#' + scene.background.getHexString();
         }
@@ -247,6 +302,8 @@ class Registry extends EventTarget {
                 this.world.toneMappingExposure = renderer.toneMappingExposure;
             }
         }
+        // Scenes without saved settings never hydrate, so apply the default environment here.
+        this._applyEnvironment();
         this._commitStatic();
     }
 
@@ -357,7 +414,7 @@ class Registry extends EventTarget {
         this.staticLights.set(id, this._cloneLightSpec(newSpec));
         this._applyLightSpec(entry.threeObject, newSpec);
         this._syncSpotCone(entry);
-        this.emit('lights:update', { id, spec: newSpec, threeObject: entry.threeObject });
+        this.emit('lights:update', { id, spec: newSpec, threeObject: entry.threeObject, partial });
     }
 
     getLight(id) {
@@ -424,7 +481,7 @@ class Registry extends EventTarget {
                 light.target.position.set(...spec.target);
                 break;
         }
-        if (spec.castShadow && (light.isDirectionalLight || light.isPointLight || light.isSpotLight)) {
+        if (spec.castShadow && !this.shadowLimited.has(spec.id) && (light.isDirectionalLight || light.isPointLight || light.isSpotLight)) {
             light.castShadow = true;
             configureShadow(light, spec.extras, this.world);
         }
@@ -453,8 +510,9 @@ class Registry extends EventTarget {
             if (spec.extras.angle != null) light.angle = spec.extras.angle;
             if (spec.extras.penumbra != null) light.penumbra = spec.extras.penumbra;
         }
-        if (spec.castShadow !== light.castShadow) {
-            light.castShadow = !!spec.castShadow;
+        const wantShadow = !!spec.castShadow && !this.shadowLimited.has(spec.id);
+        if (wantShadow !== light.castShadow) {
+            light.castShadow = wantShadow;
             if (light.castShadow) configureShadow(light, spec.extras, this.world);
         }
     }
@@ -585,7 +643,7 @@ class Registry extends EventTarget {
         const newSpec = this._normalizeSlotSpec({ ...cur, ...partial });
         this.slots.set(id, newSpec);
         this.staticSlots.set(id, this._cloneSlotSpec(newSpec));
-        this.emit('slots:update', { id, spec: newSpec });
+        this.emit('slots:update', { id, spec: newSpec, partial });
     }
 
     getSlot(id) {
@@ -691,8 +749,9 @@ class Registry extends EventTarget {
                 this.liveCameraRef.fov = partial.fov;
                 this.liveCameraRef.updateProjectionMatrix();
             }
+            this._applyLens();
         }
-        this.emit('liveCamera:update', { spec: this.liveCamera });
+        this.emit('liveCamera:update', { spec: this.liveCamera, partial });
     }
 
     updateWorld(partial) {
@@ -759,6 +818,12 @@ class Registry extends EventTarget {
                 this.rendererRef.toneMappingExposure = this.world.toneMappingExposure;
             }
         }
+        this._applyEnvironment();
+        this._applyFog();
+        this._applyFileLights();
+        setRimLight(this.world);
+        if (!this._atmosphere && this.scene && this.rendererRef) this._atmosphere = new Atmosphere(this.scene, this.rendererRef);
+        this._atmosphere?.apply(this.world);
         for (const entry of this.lights.values()) {
             if (entry.threeObject.castShadow) {
                 configureShadow(entry.threeObject, entry.spec.extras, this.world);
@@ -816,6 +881,282 @@ class Registry extends EventTarget {
         }
         this._skyboxTexture = tex;
         if (this.scene) this.scene.background = tex;
+        this._applyEnvironment();
+    }
+
+    // Re-applies the saved (rest) state of lights, assets and the live camera to the scene,
+    // undoing whatever a sequence left behind. Slots are re-posed by the caller.
+    restoreRestPose() {
+        for (const entry of this.lights.values()) {
+            this._applyLightSpec(entry.threeObject, entry.spec);
+            this._syncSpotCone(entry);
+        }
+        for (const entry of this.assets.values()) {
+            if (entry.root) this._applyAssetSpec(entry, entry.spec);
+        }
+        const cam = this.liveCameraRef;
+        if (cam) {
+            cam.position.set(...this.liveCamera.position);
+            cam.rotation.set(...this.liveCamera.rotation);
+            if (cam.fov !== this.liveCamera.fov) {
+                cam.fov = this.liveCamera.fov;
+                cam.updateProjectionMatrix();
+            }
+            this._applyLens();
+        }
+    }
+
+    // The live camera's lens lives on the three.js camera (userData.lens) so animation playback
+    // (which writes the camera directly) and the static spec drive it the same way.
+    _applyLens() {
+        const cam = this.liveCameraRef;
+        if (!cam) return;
+        const s = this.liveCamera;
+        cam.userData.lens = { dofBlur: s.dofBlur, dofMode: s.dofMode, dofFocus: s.dofFocus, dofTarget: s.dofTarget };
+    }
+
+    // Resolved lens for rendering: { blur, focus } where focus is a view-space depth, or 0 for
+    // auto focus. `key` changes whenever the focus subject changes (the filter eases those).
+    lensFor(camera) {
+        const lens = camera?.userData?.lens;
+        if (!lens) return null;
+        const blur = Number.isFinite(lens.dofBlur) ? lens.dofBlur : LENS_DEFAULTS.dofBlur;
+        if (lens.dofMode === 'fixed') return { blur, focus: Math.max(0.1, lens.dofFocus || 0.1), key: 'fixed' };
+        if (lens.dofMode === 'follow') {
+            const p = this._focusPoint(lens.dofTarget);
+            if (p) {
+                camera.updateMatrixWorld();
+                const depth = -p.applyMatrix4(camera.matrixWorldInverse).z;
+                return { blur, focus: Math.max(0.1, depth), key: 'follow:' + lens.dofTarget };
+            }
+        }
+        return { blur, focus: 0, key: 'auto' };
+    }
+
+    // Lights with a glow flare (extras.flare), resolved for `camera`: live position, colour and
+    // intensity, so light animations drive the flare. Intensity 10 = the flare's set strength.
+    listFlares(camera) {
+        const out = [];
+        if (!camera) return out;
+        const camPos = camera.getWorldPosition(new THREE.Vector3());
+        for (const entry of this.lights.values()) {
+            const x = entry.spec.extras || {};
+            if (!(x.flare > 0) || !entry.threeObject.visible) continue;
+            const position = entry.threeObject.getWorldPosition(new THREE.Vector3());
+            const dist = Math.max(position.distanceTo(camPos), 0.5);
+            const strength = (x.flareStrength ?? 1) * Math.min(Math.max(entry.threeObject.intensity / 10, 0), 4) * x.flare;
+            if (strength <= 0.001) continue;
+            out.push({
+                position,
+                color: entry.threeObject.color,
+                strength,
+                size: (x.flareSize ?? 0.12) * Math.min(Math.max(15 / dist, 0.4), 2.5),
+                streak: x.flareStreak ?? 0.6
+            });
+        }
+        return out;
+    }
+
+    _focusPoint(target) {
+        const v = new THREE.Vector3();
+        if (!target || target === 'characters') {
+            const slots = this.listSlots();
+            if (!slots.length) return null;
+            for (const s of slots) v.add(new THREE.Vector3(...s.position));
+            return v.divideScalar(slots.length).add(new THREE.Vector3(0, 1.25, 0));
+        }
+        if (target.startsWith('slot:')) {
+            const s = this.slots.get(target.slice(5));
+            return s ? v.set(...s.position).add(new THREE.Vector3(0, 1.25, 0)) : null;
+        }
+        if (target.startsWith('light:')) {
+            const e = this.lights.get(target.slice(6));
+            return e ? e.threeObject.getWorldPosition(v) : null;
+        }
+        if (target.startsWith('asset:')) {
+            const e = this.assets.get(target.slice(6));
+            return e?.root ? e.root.getWorldPosition(v) : null;
+        }
+        return null;
+    }
+
+    // ---------- Shadow budget ----------
+
+    // Every shadow-casting light costs the shaders one texture unit; WebGL allows ~16 per shader
+    // and textured PBR materials already use 6-7. Past that, objects silently stop rendering.
+    // When that exact error shows up, drop one shadow (scene-file lights first, then the most
+    // recently added light) and let three.js recompile; repeats until shaders fit.
+    _onShaderError(gl, program, vs, fs) {
+        const log = `${gl.getProgramInfoLog(program) || ''}\n${gl.getShaderInfoLog(fs) || ''}`;
+        if (/texture image units/i.test(log) && this._dropOneShadow()) return;
+        console.error('THREE.WebGLProgram: shader error', log, gl.getShaderInfoLog(vs) || '');
+    }
+
+    _dropOneShadow() {
+        const fileLight = this.listFileLights().find(l => l.visible && l.castShadow);
+        if (fileLight) {
+            fileLight.castShadow = false;
+            console.warn(`Shadow disabled on scene-file light "${fileLight.name}": GPU texture limit reached`);
+            this.emit('lights:shadowLimit', { id: null });
+            return true;
+        }
+        const entries = [...this.lights.values()].reverse();
+        const entry = entries.find(e => e.threeObject.castShadow);
+        if (!entry) return false;
+        this.shadowLimited.add(entry.spec.id);
+        entry.threeObject.castShadow = false;
+        console.warn(`Shadow disabled on light "${entry.spec.name}": GPU texture limit reached`);
+        this.emit('lights:shadowLimit', { id: entry.spec.id });
+        return true;
+    }
+
+    // ---------- Lights shipped inside .glb files ----------
+
+    registerFileLights(root) {
+        root.traverse(o => {
+            if (!o.isLight || o.userData.fileLight) return;
+            o.userData.fileLight = { rawIntensity: o.intensity };
+            this.fileLights.push(o);
+        });
+        this._applyFileLights();
+    }
+
+    // Drops lights whose asset has since been removed from the scene.
+    listFileLights() {
+        this.fileLights = this.fileLights.filter(l => {
+            let p = l;
+            while (p.parent) p = p.parent;
+            return p === this.scene;
+        });
+        return this.fileLights;
+    }
+
+    _applyFileLights() {
+        const on = !!this.world.fileLightsEnabled;
+        const scale = (this.world.fileLightsIntensity ?? 1) / LUMENS_PER_WATT;
+        for (const l of this.listFileLights()) {
+            l.visible = on;
+            l.intensity = l.userData.fileLight.rawIntensity * scale;
+        }
+    }
+
+    _applyFog() {
+        if (!this.scene) return;
+        const w = this.world;
+        if (!w.fogEnabled) {
+            this.scene.fog = null;
+            return;
+        }
+        const color = hexToInt(w.fogMatchSkybox
+            ? (resolveColor(w.backgroundColor, w.backgroundColorBinding) || w.fogColor)
+            : w.fogColor);
+        if (w.fogType === 'Exponential') {
+            // Reuse the fog object while its type stays the same: swapping it recompiles shaders.
+            if (!this.scene.fog?.isFogExp2) this.scene.fog = new THREE.FogExp2(color, w.fogDensity);
+            this.scene.fog.color.setHex(color);
+            this.scene.fog.density = w.fogDensity;
+        } else {
+            if (!this.scene.fog?.isFog) this.scene.fog = new THREE.Fog(color, w.fogNear, w.fogFar);
+            this.scene.fog.color.setHex(color);
+            this.scene.fog.near = w.fogNear;
+            this.scene.fog.far = Math.max(w.fogFar, w.fogNear + 0.1);
+        }
+    }
+
+    _studioEnvironment() {
+        if (!this._studioEnvTexture && this.rendererRef && !this.rendererRef.isWebGPURenderer) {
+            const pmrem = new THREE.PMREMGenerator(this.rendererRef);
+            const room = new RoomEnvironment(this.rendererRef);
+            this._studioEnvTexture = pmrem.fromScene(room, 0.04).texture;
+            room.dispose?.();
+            pmrem.dispose();
+        }
+        return this._studioEnvTexture ?? null;
+    }
+
+    _applyEnvironment() {
+        if (!this.scene) return;
+        const mode = this.world.environment;
+        let env = null;
+        if (mode === 'Skybox' && this._skyboxTexture
+            && this._skyboxTexture.mapping === THREE.EquirectangularReflectionMapping) {
+            env = this._skyboxTexture;
+        } else if (mode === 'Skybox' || mode === 'Studio') {
+            env = this._studioEnvironment();
+        } else if (mode === 'Scene') {
+            // Studio until the first capture is ready (see tickEnvironment).
+            env = this._sceneEnvTarget?.texture ?? this._studioEnvironment();
+            const rate = this.world.environmentRefreshRate ?? 2;
+            if (this._sceneEnvMode !== mode || this._sceneEnvRate !== rate) this._sceneEnvDirty = true;
+            this._sceneEnvRate = rate;
+        }
+        this._sceneEnvMode = mode;
+        this.scene.environment = env;
+        // Since three r163 material.envMapIntensity no longer scales scene.environment.
+        this.scene.environmentIntensity = typeof this.world.environmentIntensity === 'number' ? this.world.environmentIntensity : 1;
+    }
+
+    // 'Scene' environment: renders the stage from the characters' position into a cube map and
+    // uses it (prefiltered) as scene.environment, so characters pick up the colours and glow
+    // around them. Called every frame from the render loop; captures at the refresh rate.
+    tickEnvironment(nowSeconds) {
+        if (this.world.environment !== 'Scene' || !this.rendererRef || !this.scene) return;
+        const rate = this.world.environmentRefreshRate ?? 2;
+        const due = rate > 0 && nowSeconds - (this._sceneEnvLast ?? -Infinity) >= 1 / rate;
+        if (!this._sceneEnvDirty && !due) return;
+        this._sceneEnvDirty = false;
+        this._sceneEnvLast = nowSeconds;
+        this._captureSceneEnvironment();
+    }
+
+    // Recapture on the next frame (scene .glb or assets loaded, "Capture now").
+    markEnvironmentDirty() {
+        this._sceneEnvDirty = true;
+        this._atmosphere?.invalidateBounds();   // stage content changed: refit the dust volume
+    }
+
+    tickAtmosphere(nowSeconds) {
+        this._atmosphere?.update(nowSeconds);
+    }
+
+    _captureSceneEnvironment() {
+        const renderer = this.rendererRef;
+        if (!this._sceneCubeTarget) {
+            this._sceneCubeTarget = new THREE.WebGLCubeRenderTarget(128, { type: THREE.HalfFloatType });
+            this._sceneCubeCamera = new THREE.CubeCamera(0.05, 500, this._sceneCubeTarget);
+            this._scenePmrem = new THREE.PMREMGenerator(renderer);
+        }
+        // Capture point: the middle of the character slots, at chest height.
+        const slots = this.listSlots();
+        const pos = new THREE.Vector3();
+        for (const s of slots) pos.add(new THREE.Vector3(...s.position));
+        if (slots.length) pos.divideScalar(slots.length);
+        pos.y += 1.25;
+        this._sceneCubeCamera.position.copy(pos);
+
+        // Leave out the characters (the camera sits among them) and editor-only helpers.
+        const hidden = [];
+        for (const obj of this.scene.children) {
+            if (obj.visible && (obj.userData.isCharacter || obj.userData.editorOnly)) {
+                obj.visible = false;
+                hidden.push(obj);
+            }
+        }
+        // No environment during the capture, so it can't feed back into itself frame after
+        // frame; reuse this frame's shadow maps instead of re-rendering them six times.
+        const prevEnv = this.scene.environment;
+        const prevAutoUpdate = renderer.shadowMap.autoUpdate;
+        this.scene.environment = null;
+        renderer.shadowMap.autoUpdate = false;
+        try {
+            this._sceneCubeCamera.update(renderer, this.scene);
+        } finally {
+            renderer.shadowMap.autoUpdate = prevAutoUpdate;
+            this.scene.environment = prevEnv;
+            hidden.forEach(obj => { obj.visible = true; });
+        }
+        this._sceneEnvTarget = this._scenePmrem.fromCubemap(this._sceneCubeTarget.texture, this._sceneEnvTarget);
+        if (this.world.environment === 'Scene') this.scene.environment = this._sceneEnvTarget.texture;
     }
 
     _composeSkybox() {
@@ -884,7 +1225,7 @@ class Registry extends EventTarget {
 
     _loadAssetGltf(entry) {
         const url = `./scenes/${SCENE_ID}/assets/${entry.spec.filename}`;
-        new GLTFLoader().load(url, (gltf) => {
+        createGLTFLoader(this.rendererRef).load(url, (gltf) => {
             if (!this.assets.has(entry.spec.id)) return; // removed while loading
             const root = gltf.scene;
             root.userData.assetId = entry.spec.id;
@@ -903,6 +1244,8 @@ class Registry extends EventTarget {
             entry.loading = false;
             this._applyAssetSpec(entry, entry.spec);
             this.scene.add(root);
+            this.registerFileLights(root);
+            this.markEnvironmentDirty();
             this.emit('assets:loaded', { id: entry.spec.id, spec: entry.spec, root, animations: entry.animations });
         }, undefined, (err) => {
             console.error(`Failed to load asset ${entry.spec.filename}:`, err);
@@ -921,6 +1264,7 @@ class Registry extends EventTarget {
 
     _applyAssetOpacity(root, opacity) {
         const o = Math.max(0, Math.min(1, opacity));
+        root.userData.opacity = o; // read back when keying what's on screen
         root.traverse(node => {
             if (!node.material) return;
             const mats = Array.isArray(node.material) ? node.material : [node.material];
@@ -957,7 +1301,7 @@ class Registry extends EventTarget {
         entry.spec = this._normalizeAssetSpec({ ...entry.spec, ...partial });
         this.staticAssets.set(id, this._cloneAssetSpec(entry.spec));
         this._applyAssetSpec(entry, entry.spec);
-        this.emit('assets:update', { id, spec: entry.spec, root: entry.root });
+        this.emit('assets:update', { id, spec: entry.spec, root: entry.root, partial });
     }
 
     getAsset(id) {
@@ -980,6 +1324,31 @@ class Registry extends EventTarget {
         };
     }
 
+    // Applies a serialized state in place (undo/redo): objects that still exist are updated, not
+    // recreated, so assets aren't re-downloaded and selections/helpers stay attached.
+    restore(data) {
+        if (!data) return;
+        if (data.world) {
+            this.world = { ...WORLD_DEFAULTS, ...data.world };
+            this.staticWorld = { ...this.world };
+            this._applyWorldSpec();
+            this.emit('world:update', { spec: { ...this.world } });
+        }
+        const sync = (current, specs, add, update, remove) => {
+            const list = Array.isArray(specs) ? specs : [];
+            const keep = new Set(list.map(s => s.id));
+            for (const id of Array.from(current.keys())) if (!keep.has(id)) remove(id);
+            for (const spec of list) {
+                if (current.has(spec.id)) update(spec.id, JSON.parse(JSON.stringify(spec)));
+                else add(spec);
+            }
+        };
+        sync(this.lights, data.lights, s => this.addLight(s), (id, s) => this.updateLight(id, s), id => this.removeLight(id));
+        sync(this.slots, data.slots, s => this.addSlot(s), (id, s) => this.updateSlot(id, s), id => this.removeSlot(id));
+        sync(this.assets, data.assets, s => this.addAsset(s), (id, s) => this.updateAsset(id, s), id => this.removeAsset(id));
+        if (data.liveCamera) this.updateLiveCamera({ ...data.liveCamera });
+    }
+
     hydrate(data) {
         if (!data) return;
         for (const id of Array.from(this.lights.keys())) this.removeLight(id);
@@ -989,6 +1358,15 @@ class Registry extends EventTarget {
         // World first so shadow settings are live when lights are created.
         if (data.world) {
             this.world = { ...WORLD_DEFAULTS, ...data.world };
+            // Scenes saved before file-light handling existed rendered those lights; keep that look.
+            // PCFSoft was removed from three.js; PCF + shadow radius is its replacement.
+            if (this.world.shadowMapType === 'PCFSoft') this.world.shadowMapType = 'PCF';
+            // Scenes saved before environment lighting existed were tuned without it.
+            if (!('environment' in data.world)) this.world.environment = 'None';
+            if (!('fileLightsEnabled' in data.world)) {
+                this.world.fileLightsEnabled = true;
+                this.world.fileLightsIntensity = LEGACY_FILE_LIGHTS_INTENSITY;
+            }
             this._applyWorldSpec();
             // Emit so subscribers (postFx composer, etc.) see the hydrated state — the
             // updateWorld path emits, so hydrate should too for symmetry.
@@ -1005,6 +1383,15 @@ class Registry extends EventTarget {
         }
         if (data.liveCamera) {
             this.updateLiveCamera(data.liveCamera);
+            // Lens settings used to live on the Depth of field filter: carry them over.
+            if (!('dofMode' in data.liveCamera)) {
+                const f = (this.world.postFx || []).find(x => x?.type === 'depthOfField');
+                if (f) this.updateLiveCamera({
+                    dofBlur: f.blur ?? LENS_DEFAULTS.dofBlur,
+                    dofMode: f.focusDistance > 0 ? 'fixed' : 'auto',
+                    dofFocus: f.focusDistance > 0 ? f.focusDistance : LENS_DEFAULTS.dofFocus
+                });
+            }
         }
         this._commitStatic();
     }

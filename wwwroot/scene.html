@@ -9,8 +9,8 @@
     <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+        "three": "./vendor/three/build/three.module.js",
+        "three/addons/": "./vendor/three/addons/"
       }
     }
     </script>
@@ -35,6 +35,11 @@
     <div id="feedbackTab" style="display:none;">
         <div class="feedback-summary" id="feedbackSummary">Problem or suggestion?</div>
         <div class="feedback-details">
+            <div class="feedback-row">
+                <span class="feedback-label" id="feedbackWechatLabel">WeChat:</span>
+                <code id="feedbackWechatUser" title="Click to copy">paperwings1</code>
+                <span class="feedback-copied" id="feedbackWechatCopied">copied</span>
+            </div>
             <div class="feedback-row">
                 <span class="feedback-label" id="feedbackDiscordLabel">Discord:</span>
                 <code id="feedbackDiscordUser" title="Click to copy">dostojefsky</code>

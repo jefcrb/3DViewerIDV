@@ -1,7 +1,10 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createGLTFLoader } from './gltfLoader.js';
 import { SCENE_CONFIG, DEFAULT_POSITIONS } from '../config.js';
-import { state as characterState } from '../characters/loader.js';
+import { state as characterState, applySlotTransform } from '../characters/loader.js';
+import { registry } from '../editor/registry.js';
+
+const TEXTURE_SLOTS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'specularColorMap', 'specularIntensityMap'];
 
 export const state = {
     dummyModels: {
@@ -118,7 +121,7 @@ export function loadBlenderScene(scene, liveCamera) {
     return new Promise((resolve, reject) => {
         console.log(`Loading Blender scene from: ${SCENE_CONFIG.sceneUrl}`);
 
-        const loader = new GLTFLoader();
+        const loader = createGLTFLoader(registry.rendererRef);
         loader.load(
             SCENE_CONFIG.sceneUrl,
             (gltf) => {
@@ -126,22 +129,30 @@ export function loadBlenderScene(scene, liveCamera) {
 
                 scene.add(gltf.scene);
 
+                // Sharpens textures viewed at grazing angles (floors), which otherwise blur/shimmer.
+                const maxAniso = registry.rendererRef?.capabilities?.getMaxAnisotropy?.() ?? 1;
+
                 let lightCount = 0;
                 gltf.scene.traverse((child) => {
                     if (child.isMesh) {
                         child.castShadow = true;
                         child.receiveShadow = true;
 
-                        if (child.material && child.material.emissive) {
-                            child.material.emissive.setHex(0x000000);
-                            child.material.emissiveIntensity = 0;
-                        }
+                        // Emission from Blender (Emission shader / Principled emission) is kept as exported.
+                        const mats = Array.isArray(child.material) ? child.material : [child.material];
+                        mats.forEach(m => {
+                            if (!m) return;
+                            TEXTURE_SLOTS.forEach(slot => {
+                                if (m[slot] && m[slot].anisotropy !== maxAniso) {
+                                    m[slot].anisotropy = maxAniso;
+                                    m[slot].needsUpdate = true;
+                                }
+                            });
+                        });
                     }
 
                     if (child.isLight) {
                         lightCount++;
-                        const originalIntensity = child.intensity;
-                        child.intensity *= SCENE_CONFIG.lightIntensityMultiplier;
 
                         if (child.isDirectionalLight) {
                             configureLightShadow(child, 2048);
@@ -157,10 +168,10 @@ export function loadBlenderScene(scene, liveCamera) {
                     }
                 });
 
-                if (lightCount === 0) {
-                    console.warn('No lights in Blender scene (studio lights handle illumination)');
-                } else {
-                    console.log(`Configured ${lightCount} light(s) from Blender`);
+                // Visibility/intensity of these is owned by the registry (world.fileLights*).
+                registry.registerFileLights(gltf.scene);
+                if (lightCount > 0) {
+                    console.log(`Scene file contains ${lightCount} light(s), on: ${registry.world.fileLightsEnabled}`);
                 }
 
                 if (gltf.cameras && gltf.cameras.length > 0 && liveCamera) {
@@ -198,32 +209,18 @@ export function loadBlenderScene(scene, liveCamera) {
     });
 }
 
-// Layers registry slot overrides over dummy defaults and nudges loaded models to match.
+// Character positions come only from the registry's slots and nudge loaded models to match. A role
+// without a slot gets null (no fallback to the scene's dummies): its character is not shown.
 export function applyRegistrySlotsToCharacterPositions(registry) {
     const fromRegistry = registry.resolveCharacterPositions();
-    const updates = { hunter: null, survivors: [null, null, null, null] };
+    const updates = fromRegistry;
 
-    if (fromRegistry.hunter) {
-        state.characterPositions.hunter = fromRegistry.hunter;
-        updates.hunter = fromRegistry.hunter;
-    } else if (state.dummyTransforms.hunter) {
-        state.characterPositions.hunter = state.dummyTransforms.hunter;
-    }
+    state.characterPositions.hunter = fromRegistry.hunter;
     for (let i = 0; i < 4; i++) {
-        if (fromRegistry.survivors[i]) {
-            state.characterPositions.survivors[i] = fromRegistry.survivors[i];
-            updates.survivors[i] = fromRegistry.survivors[i];
-        } else if (state.dummyTransforms.survivors[i]) {
-            state.characterPositions.survivors[i] = state.dummyTransforms.survivors[i];
-        }
+        state.characterPositions.survivors[i] = fromRegistry.survivors[i];
     }
 
-    const applyLive = (model, t) => {
-        model.position.copy(t.position);
-        model.rotation.copy(t.rotation);
-        const base = model.userData.baseScale ?? 1;
-        model.scale.set(base * t.scale.x, base * t.scale.y, base * t.scale.z);
-    };
+    const applyLive = (model, t) => applySlotTransform(model, t);
     const hunterChar = characterState.loadedCharacters.hunter;
     if (hunterChar?.model && updates.hunter) applyLive(hunterChar.model, updates.hunter);
     for (let i = 0; i < 4; i++) {

@@ -1,8 +1,9 @@
 import { sequencer, EASING_NAMES, ease, availableTargets, captureSnapshot, applySnapshot as applySnapshotToScene } from '../animation/sequencer.js';
 import { clipManager } from '../animation/clips.js';
-import { listKnownEvents, eventLabel, playSequence, stopSequence, playClip, stopClip } from '../animation/triggers.js';
+import { listKnownEvents, eventLabel, playSequence, stopSequence, playClip, stopClip, testFire, listTriggerGroups, onCatalogChange, CHARACTER_SUBJECTS, CHARACTER_EVENTS } from '../animation/triggers.js';
+import { triggerGridHtml, wireTriggerPickers } from './triggerGrid.js';
 import { registry, intToHex } from './registry.js';
-import { selectTarget } from './editorMode.js';
+import { selectTarget, poseSlotProxy } from './editorMode.js';
 import { getEditorCameraRef } from './cameraPanel.js';
 import { showPath, hidePath } from './pathPreview.js';
 import { t } from '../i18n.js';
@@ -16,6 +17,10 @@ const PROP_COLORS = {
     rotation: '#4ade80',
     scale: '#a78bfa',
     fov: '#fbbf24',
+    dofBlur: '#e879f9',
+    dofFocus: '#f472b6',
+    dofMode: '#c084fc',
+    dofTarget: '#c084fc',
     intensity: '#fb923c',
     color: '#f87171',
     target: '#22d3ee',
@@ -60,11 +65,13 @@ function openScrubBar(id) {
     scrubId = id;
     scrubSelectedT = null;
     scrubSelectedKf = null;
+    scrubSelectedTrackEntry = null;
     scrubCurrentT = 0;
     scrubGizmoOn = false;
     scrubBarEl = document.createElement('div');
     scrubBarEl.className = 'sequence-scrub-bar';
     document.body.appendChild(scrubBarEl);
+    document.body.classList.add('scrub-open');
     renderScrubBar();
     sequencer.addEventListener('seq:update', onScrubSeqUpdate);
     sequencer.addEventListener('seq:remove', onScrubSeqRemove);
@@ -81,9 +88,11 @@ function closeScrubBar() {
     scrubDetachGizmo();
     scrubBarEl.remove();
     scrubBarEl = null;
+    document.body.classList.remove('scrub-open');
     scrubId = null;
     scrubSelectedT = null;
     scrubSelectedKf = null;
+    scrubSelectedTrackEntry = null;
     sequencer.removeEventListener('seq:update', onScrubSeqUpdate);
     sequencer.removeEventListener('seq:remove', onScrubSeqRemove);
     sequencer.removeEventListener('seq:play', onScrubSeqPlay);
@@ -187,8 +196,8 @@ function scrubNudgeSelected(delta) {
     const kf = scrubSelectedKf;
     if (!kf) return;
     const newT = Math.max(0, kf.t + delta);
-    scrubSelectedT = newT;
-    sequencer.setKeyframeTimeRef(scrubId, kf, newT);
+    // Refused (returns false) when another keyframe already sits at newT.
+    if (sequencer.setKeyframeTimeRef(scrubId, kf, newT) !== false) scrubSelectedT = newT;
 }
 function scrubSetPlayhead(t) {
     scrubCurrentT = Math.max(0, t);
@@ -211,7 +220,7 @@ function scrubAddAtPlayhead() {
     const seq = sequencer.getSequence(scrubId);
     if (!seq) return;
     const t = scrubCurrentT;
-    sequencer.recordKeyframe(scrubId, t);
+    sequencer.recordKeyframe(scrubId, t, { onScreen: true });
     scrubSelectedT = t;
     // Re-render happens via seq:update; attach gizmo after render so it targets the fresh kf.
     queueMicrotask(() => {
@@ -314,7 +323,7 @@ function openScrubContextMenu(x, y, ctx) {
         }});
     } else {
         items.push({ label: t('animations.ctxAddHere'), action: () => {
-            sequencer.recordTrackEntry(scrubId, trackKey, targetT);
+            sequencer.recordTrackEntry(scrubId, trackKey, targetT, { onScreen: true });
             scrubSelectedTrackEntry = { trackKey, t: targetT };
         }});
         if (canPaste) items.push({ label: t('animations.ctxPasteHere'), action: () => {
@@ -372,6 +381,9 @@ function pasteScrubTrackEntry() {
     if (!scrubClipboard) return;
     const seq = sequencer.getSequence(scrubId);
     if (!seq) return;
+    // A copied channel only fits sequences animating the same target.
+    const clipTarget = scrubClipboard.trackKey.slice(0, scrubClipboard.trackKey.lastIndexOf('.'));
+    if (!seq.targets.includes(clipTarget)) return;
     sequencer.setTrackEntry(scrubId, scrubClipboard.trackKey, scrubCurrentT,
         scrubClipboard.value, scrubClipboard.easing);
     scrubSelectedTrackEntry = { trackKey: scrubClipboard.trackKey, t: scrubCurrentT };
@@ -711,8 +723,12 @@ function wireTrackEditPanel(seq) {
     if (tInput) {
         tInput.onchange = () => {
             const newT = Math.max(0, parseFloat(tInput.value) || 0);
+            const oldT = entry.t;
             scrubSelectedTrackEntry = { trackKey, t: newT };
-            sequencer.setTrackEntryTime(scrubId, trackKey, entry.t, newT);
+            if (sequencer.setTrackEntryTime(scrubId, trackKey, oldT, newT) === false) {
+                scrubSelectedTrackEntry = { trackKey, t: oldT };
+                tInput.value = oldT;
+            }
         };
     }
     const pickerColor = PROP_COLORS[propOfTrackKey(trackKey)] || '#a3a3a3';
@@ -930,8 +946,9 @@ function wireTrackRows(seq) {
                     hideScrubDragHint();
                     dot.classList.remove('dragging');
                     if (moved && Math.abs(currentT - originalT) > 0.001) {
-                        sequencer.setTrackEntryTime(scrubId, trackKey, originalT, currentT);
-                        selectTrackEntryWithGizmo(seq, trackKey, currentT);
+                        const ok = sequencer.setTrackEntryTime(scrubId, trackKey, originalT, currentT) !== false;
+                        selectTrackEntryWithGizmo(seq, trackKey, ok ? currentT : originalT);
+                        if (!ok) renderScrubBar();
                     } else {
                         scrubCurrentT = originalT;
                         sequencer.sampleAt(scrubId, originalT);
@@ -1140,8 +1157,8 @@ function wireScrubEditPanel(seq, kf) {
     if (tInput) {
         tInput.onchange = () => {
             const newT = Math.max(0, parseFloat(tInput.value) || 0);
-            scrubSelectedT = newT;
-            sequencer.setKeyframeTimeRef(scrubId, kf, newT);
+            if (sequencer.setKeyframeTimeRef(scrubId, kf, newT) !== false) scrubSelectedT = newT;
+            else tInput.value = kf.t;
         };
     }
     scrubBarEl.querySelectorAll('.scrub-between-easing').forEach(sel => {
@@ -1211,6 +1228,64 @@ function applySnapshotToRegistry(snapshot, target) {
     applySnapshotToScene(filtered);
 }
 
+// Snapshot fields affected by a registry update's partial (extras fan out to the Spot channels).
+function changedSnapshotProps(partial) {
+    if (!partial) return [];
+    const props = Object.keys(partial);
+    if (props.includes('extras')) props.push('penumbra', 'coneOpacity');
+    return props;
+}
+
+function snapshotBucket(snap, target) {
+    if (!snap) return null;
+    if (target === 'liveCamera') return snap.liveCamera;
+    const [kind, id] = [target.slice(0, target.indexOf(':')), target.slice(target.indexOf(':') + 1)];
+    const group = { light: 'lights', slot: 'slots', asset: 'assets' }[kind];
+    return group ? snap[group]?.[id] : null;
+}
+
+function mergeIntoSnapshot(snap, target, values) {
+    if (target === 'liveCamera') {
+        snap.liveCamera = { ...(snap.liveCamera || {}), ...values };
+        return;
+    }
+    const kind = target.slice(0, target.indexOf(':'));
+    const id = target.slice(target.indexOf(':') + 1);
+    const group = { light: 'lights', slot: 'slots', asset: 'assets' }[kind];
+    if (!group) return;
+    snap[group] = snap[group] || {};
+    snap[group][id] = { ...(snap[group][id] || {}), ...values };
+}
+
+// Gizmo drags while a keyframe is previewed or the timeline is open for this target edit the
+// animation only: the dragged fields go into the previewed keyframe / selected channel entry,
+// and the registry (the saved rest pose) is left alone. Returns true when the edit was consumed.
+export function consumeGizmoEdit(target, values) {
+    let consumed = false;
+    for (const [seqId, active] of activePreview) {
+        const seq = sequencer.getSequence(seqId);
+        if (!seq || seq.targets[0] !== target) continue;
+        consumed = true;
+        sequencer.updateKeyframeRef(seqId, active.kf, (snap) => mergeIntoSnapshot(snap, target, values));
+        // Slot drags move a proxy; re-pose the character from the updated keyframe.
+        if (target.startsWith('slot:')) applySnapshotToRegistry(active.kf.snapshot, target);
+    }
+    const scrubSeq = scrubId ? sequencer.getSequence(scrubId) : null;
+    if (scrubSeq && scrubSeq.targets.includes(target)) {
+        consumed = true;
+        if (scrubSelectedTrackEntry) {
+            const { trackKey, t } = scrubSelectedTrackEntry;
+            const dot = trackKey.lastIndexOf('.');
+            const prop = trackKey.slice(dot + 1);
+            const entry = scrubSeq.tracks?.[trackKey]?.find(en => Math.abs(en.t - t) < 0.001);
+            if (trackKey.slice(0, dot) === target && values[prop] !== undefined && entry && !entry.locked) {
+                sequencer.setTrackEntryValue(scrubId, trackKey, t, values[prop]);
+            }
+        }
+    }
+    return consumed;
+}
+
 // While a keyframe is being previewed, scene edits get written back into its snapshot.
 registry.addEventListener('change', (e) => {
     if (suppressSync) return;
@@ -1218,6 +1293,10 @@ registry.addEventListener('change', (e) => {
     if (!detail) return;
     const type = detail.type;
     if (type !== 'lights:update' && type !== 'slots:update' && type !== 'liveCamera:update' && type !== 'assets:update') return;
+
+    // Only explicit edits carry `partial`; re-applies (e.g. team-color refresh) never write keyframes.
+    const changed = changedSnapshotProps(detail.partial);
+    if (changed.length === 0) return;
 
     for (const [seqId, active] of activePreview) {
         const seq = sequencer.getSequence(seqId);
@@ -1232,24 +1311,10 @@ registry.addEventListener('change', (e) => {
             (type === 'assets:update' && target === `asset:${detail.id}`);
         if (!matches) continue;
 
-        const fresh = captureSnapshot([target]);
-        sequencer.updateKeyframeRef(seq.id, active.kf, (snap) => {
-            if (target === 'liveCamera') {
-                snap.liveCamera = fresh.liveCamera;
-            } else if (target.startsWith('light:')) {
-                const id = target.slice('light:'.length);
-                snap.lights = snap.lights || {};
-                snap.lights[id] = fresh.lights[id];
-            } else if (target.startsWith('slot:')) {
-                const id = target.slice('slot:'.length);
-                snap.slots = snap.slots || {};
-                snap.slots[id] = fresh.slots[id];
-            } else if (target.startsWith('asset:')) {
-                const id = target.slice('asset:'.length);
-                snap.assets = snap.assets || {};
-                snap.assets[id] = fresh.assets[id];
-            }
-        });
+        const fresh = snapshotBucket(captureSnapshot([target]), target) || {};
+        const picked = {};
+        for (const prop of changed) if (fresh[prop] !== undefined) picked[prop] = fresh[prop];
+        sequencer.updateKeyframeRef(seq.id, active.kf, (snap) => mergeIntoSnapshot(snap, target, picked));
     }
 
     // Per-channel write-back: when a scrub-bar channel entry is selected, gizmo edits
@@ -1263,6 +1328,7 @@ registry.addEventListener('change', (e) => {
         const dot = trackKey.lastIndexOf('.');
         const target = trackKey.slice(0, dot);
         const prop = trackKey.slice(dot + 1);
+        if (!changed.includes(prop)) return;
         const matches =
             (type === 'liveCamera:update' && target === 'liveCamera') ||
             (type === 'lights:update' && target === `light:${detail.id}`) ||
@@ -1329,6 +1395,10 @@ function selectKeyframePreview(seq, kf) {
     showPath(seq, kf, findPrevKf(seq, kf));
     // selectTarget last so TransformControls' attach event sees the object already posed.
     selectTarget(seq.targets[0]);
+    if (seq.targets[0]?.startsWith('slot:')) {
+        const id = seq.targets[0].slice('slot:'.length);
+        poseSlotProxy(id, kf.snapshot?.slots?.[id] || null);
+    }
 }
 
 function deselectKeyframePreview(seq, kf) {
@@ -1339,6 +1409,32 @@ function deselectKeyframePreview(seq, kf) {
     const anchor = previewAnchors.get(seq.id);
     if (anchor) applySnapshotToRegistry(anchor, seq.targets[0]);
     previewAnchors.delete(seq.id);
+    if (seq.targets[0]?.startsWith('slot:')) poseSlotProxy(seq.targets[0].slice('slot:'.length), null);
+}
+
+// Undo/redo swaps in new sequence objects; keyframe previews and the timeline would point at
+// the old ones, so close them first. Returns what restoreAnimationEditing needs to reopen the
+// timeline where it was.
+export function resetAnimationEditing() {
+    const state = scrubId ? { scrubId, t: scrubCurrentT, entry: scrubSelectedTrackEntry } : null;
+    closeScrubBar();
+    activePreview.clear();
+    previewAnchors.clear();
+    expandedKeyframes.clear();
+    return state;
+}
+
+export function restoreAnimationEditing(state) {
+    if (!state || !sequencer.getSequence(state.scrubId)) return;
+    openScrubBar(state.scrubId);
+    const seq = sequencer.getSequence(state.scrubId);
+    const { entry } = state;
+    if (entry && seq.tracks?.[entry.trackKey]?.some(e => Math.abs(e.t - entry.t) < 0.001)) {
+        scrubSelectedTrackEntry = { ...entry };
+    }
+    scrubSetPlayhead(state.t);
+    renderScrubBar();
+    renderAnimationsPanel();
 }
 
 // Kept as no-ops for backwards-compat; the registry's static-committed mirrors now
@@ -1525,8 +1621,37 @@ function liveCameraSection(kf, seq) {
                     <input type="number" step="1" min="10" max="120" value="${c.fov}" data-path="liveCamera.fov">
                 </label>
             `) : ''}
+            ${typeof c.dofBlur === 'number' ? propRowIf(seq, 'liveCamera.dofBlur', `
+                <label>${t('cameras.dofBlur')}
+                    <input type="number" step="0.5" min="0" max="24" value="${c.dofBlur}" data-path="liveCamera.dofBlur">
+                </label>
+            `) : ''}
+            ${c.dofMode ? propRowIf(seq, 'liveCamera.dofMode', `
+                <label>${t('cameras.dofMode')}
+                    <select data-path="liveCamera.dofMode">${['auto', 'fixed', 'follow'].map(m => `<option value="${m}" ${m === c.dofMode ? 'selected' : ''}>${t('cameras.dofMode_' + m)}</option>`).join('')}</select>
+                </label>
+            `) : ''}
+            ${typeof c.dofFocus === 'number' ? propRowIf(seq, 'liveCamera.dofFocus', `
+                <label>${t('cameras.dofFocus')}
+                    <input type="number" step="0.5" min="0.1" value="${c.dofFocus}" data-path="liveCamera.dofFocus">
+                </label>
+            `) : ''}
+            ${c.dofTarget ? propRowIf(seq, 'liveCamera.dofTarget', `
+                <label>${t('cameras.dofTarget')}
+                    <select data-path="liveCamera.dofTarget">${lensTargetOptions(c.dofTarget)}</select>
+                </label>
+            `) : ''}
         </div>
     `;
+}
+
+function lensTargetOptions(current) {
+    const opts = [['characters', t('cameras.focusCharacters')]];
+    for (const s of registry.listSlots()) opts.push([`slot:${s.id}`, `${t('cameras.focusSlot')}: ${s.role}`]);
+    for (const l of registry.listLights()) opts.push([`light:${l.id}`, `${t('cameras.focusLight')}: ${l.name || l.id}`]);
+    for (const a of registry.listAssets()) opts.push([`asset:${a.id}`, `${t('cameras.focusAsset')}: ${a.name || a.id}`]);
+    if (!opts.some(([v]) => v === current)) opts.push([current, current]);
+    return opts.map(([v, label]) => `<option value="${v}" ${v === current ? 'selected' : ''}>${label}</option>`).join('');
 }
 
 function lightSection(kf, lightId, seq) {
@@ -1674,6 +1799,16 @@ function resolvePath(snapshot, path) {
 }
 
 function bindDetailInputs(container, seq, kf) {
+    container.querySelectorAll('select[data-path]').forEach(el => {
+        el.onchange = () => {
+            sequencer.updateKeyframe(seq.id, kf.t, (snap) => {
+                const target = resolvePath(snap, el.dataset.path);
+                if (target) target.parent[target.key] = el.value;
+            });
+            const active = activePreview.get(seq.id);
+            if (active && active.kf === kf) applySnapshotToRegistry(kf.snapshot, seq.targets[0]);
+        };
+    });
     container.querySelectorAll('input[data-path]').forEach(el => {
         el.oninput = () => {
             const path = el.dataset.path;
@@ -1829,6 +1964,20 @@ function compatibleTargets(target) {
     return availableTargets().filter(t => t.startsWith(prefix));
 }
 
+function targetExists(target) {
+    if (target === 'liveCamera') return true;
+    const id = target.slice(target.indexOf(':') + 1);
+    if (target.startsWith('light:')) return !!registry.getLight(id);
+    if (target.startsWith('slot:')) return !!registry.getSlot(id);
+    if (target.startsWith('asset:')) return !!registry.getAsset(id);
+    return false;
+}
+
+// Deleting a light/slot/asset can orphan sequences; refresh so their warning shows.
+for (const ev of ['lights:remove', 'slots:remove', 'assets:remove', 'lights:add', 'slots:add', 'assets:add']) {
+    registry.addEventListener(ev, () => renderAnimationsPanel());
+}
+
 function targetSection(seq) {
     const target = seq.targets[0];
     const hasKeyframes = seq.keyframes.length > 0;
@@ -1880,17 +2029,15 @@ function sequenceRow(spec) {
     const lastT = spec.keyframes.length > 0 ? Math.max(...spec.keyframes.map(k => k.t)) : -1;
     const defaultNewT = (lastT + 1).toFixed(2);
     const targetSummary = spec.targets[0] ? targetLabel(spec.targets[0]) : 'no target';
+    // The light/slot/asset this sequence animates was deleted: it now silently does nothing.
+    const orphanNote = spec.targets[0] && !targetExists(spec.targets[0])
+        ? `<div class="seq-orphan-note">⚠ ${t('animations.targetMissing')}</div>` : '';
 
     const pillsHtml = (list) => list.length === 0
         ? `<span class="muted">${t('animations.none')}</span>`
         : list.map(s => `<span class="trigger-mini">${eventLabel(s)}</span>`).join('');
 
-    const triggerPills = (kind, current) => events.map(e => `
-        <label class="trigger-pill">
-            <input type="checkbox" data-kind="${kind}" value="${e}" ${current.includes(e) ? 'checked' : ''}>
-            ${eventLabel(e)}
-        </label>
-    `).join('');
+    const triggerPills = (kind, current) => triggerGridHtml(kind, current, `seq:${spec.id}`);
 
     row.innerHTML = `
         <div class="row-head">
@@ -1903,23 +2050,47 @@ function sequenceRow(spec) {
         </div>
         ${isExpanded ? `
         <div class="row-body">
+            ${orphanNote}
             ${targetSection(spec)}
 
             <label class="loop-row">
                 <input type="checkbox" class="loop-toggle" ${isLoop ? 'checked' : ''}>
                 ${t('animations.loop')}
             </label>
+            ${isLoop ? `
+            <div class="interrupt-row" title="${t('animations.interruptTitle')}">
+                <label>${t('animations.onInterrupt')}
+                    <select class="interrupt-select">
+                        <option value="resume" ${spec.onInterrupt !== 'stop' ? 'selected' : ''}>${t('animations.interruptResume')}</option>
+                        <option value="stop" ${spec.onInterrupt === 'stop' ? 'selected' : ''}>${t('animations.interruptStop')}</option>
+                    </select>
+                </label>
+                ${spec.onInterrupt !== 'stop' ? `
+                <label>${t('animations.blendBack')}
+                    <input type="number" class="blend-input" min="0" max="5" step="0.1" value="${(spec.blendBack ?? 0).toFixed(1)}"> s
+                </label>` : ''}
+            </div>` : `
+            <div class="interrupt-row" title="${t('animations.whenBusyTitle')}">
+                <label>${t('animations.whenBusy')}
+                    <select class="busy-select">
+                        <option value="interrupt" ${spec.whenBusy !== 'skip' ? 'selected' : ''}>${t('animations.busyInterrupt')}</option>
+                        <option value="skip" ${spec.whenBusy === 'skip' ? 'selected' : ''}>${t('animations.busySkip')}</option>
+                    </select>
+                </label>
+            </div>`}
+
 
             <label>${isLoop ? t('animations.startTriggers') : t('animations.triggers')}</label>
             <div class="trigger-list" data-kind="triggers">
                 ${triggerPills('triggers', triggers)}
             </div>
 
-            ${isLoop ? `
-            <label>${t('animations.stopTriggers')}</label>
-            <div class="trigger-list" data-kind="stopTriggers">
-                ${triggerPills('stopTriggers', stopTriggers)}
-            </div>` : ''}
+            <details class="stop-triggers" ${isLoop || stopTriggers.length ? 'open' : ''}>
+                <summary>${t('animations.stopTriggers')}${stopTriggers.length ? ` (${stopTriggers.length})` : ''}</summary>
+                <div class="trigger-list" data-kind="stopTriggers">
+                    ${triggerPills('stopTriggers', stopTriggers)}
+                </div>
+            </details>
 
             <label>${t('animations.keyframes')} (${spec.keyframes.length}):</label>
             <div class="keyframe-list"></div>
@@ -1932,12 +2103,13 @@ function sequenceRow(spec) {
         <div class="seq-summary">
             <div class="seq-target-line">
                 ${targetSummary}${isLoop ? ` <span class="seq-loop-tag">${t('animations.loopTag')}</span>` : ''}
+                ${orphanNote}
             </div>
             <div class="seq-trigger-line">
                 <span class="seq-trigger-label">${(isLoop ? t('animations.start') : t('animations.on'))}:</span>
                 ${pillsHtml(triggers)}
             </div>
-            ${isLoop ? `
+            ${isLoop || stopTriggers.length ? `
             <div class="seq-trigger-line">
                 <span class="seq-trigger-label">${t('animations.stop')}:</span>
                 ${pillsHtml(stopTriggers)}
@@ -2022,16 +2194,20 @@ function sequenceRow(spec) {
         sequencer.updateSequence(spec.id, { loop: e.target.checked });
         renderAnimationsPanel();
     };
+    const busySel = row.querySelector('.busy-select');
+    if (busySel) busySel.onchange = (e) => sequencer.updateSequence(spec.id, { whenBusy: e.target.value });
+    const interruptSel = row.querySelector('.interrupt-select');
+    if (interruptSel) interruptSel.onchange = (e) => {
+        sequencer.updateSequence(spec.id, { onInterrupt: e.target.value });
+        renderAnimationsPanel();
+    };
+    const blendInput = row.querySelector('.blend-input');
+    if (blendInput) blendInput.onchange = (e) => {
+        const v = parseFloat(e.target.value);
+        if (Number.isFinite(v) && v >= 0) sequencer.updateSequence(spec.id, { blendBack: v });
+    };
 
-    row.querySelectorAll('.trigger-list input[type="checkbox"]').forEach(cb => {
-        cb.onchange = () => {
-            const kind = cb.dataset.kind;
-            const checked = Array.from(
-                row.querySelectorAll(`.trigger-list input[type="checkbox"][data-kind="${kind}"]:checked`)
-            ).map(el => el.value);
-            sequencer.updateSequence(spec.id, { [kind]: checked });
-        };
-    });
+    wireTriggerPickers(row, (kind, ids) => sequencer.updateSequence(spec.id, { [kind]: ids }));
 
     const kfList = row.querySelector('.keyframe-list');
     spec.keyframes.forEach((kf, i) => {
@@ -2052,13 +2228,8 @@ function sequenceRow(spec) {
 
 const ICON_CLIP = '🎞';
 
-function clipTriggerPills(kind, current, events) {
-    return events.map(e => `
-        <label class="trigger-pill">
-            <input type="checkbox" data-kind="${kind}" value="${e}" ${current.includes(e) ? 'checked' : ''}>
-            ${eventLabel(e)}
-        </label>
-    `).join('');
+function clipTriggerPills(kind, current, clipName) {
+    return triggerGridHtml(kind, current, `clip:${clipName}`);
 }
 
 function clipRow(clip) {
@@ -2090,6 +2261,11 @@ function clipRow(clip) {
                 <input type="checkbox" class="loop-toggle" ${cfg.loop ? 'checked' : ''}>
                 ${t('clips.loop')}
             </label>
+            ${cfg.loop ? '' : `
+            <label class="loop-row">
+                <input type="checkbox" class="hold-toggle" ${cfg.hold ? 'checked' : ''}>
+                ${t('clips.hold')}
+            </label>`}
 
             <label>${t('clips.speed')}
                 <input type="number" class="speed-input" step="0.1" min="0.05" value="${(cfg.speed ?? 1.0).toFixed(2)}">
@@ -2097,13 +2273,13 @@ function clipRow(clip) {
 
             <label>${cfg.loop ? t('clips.startTriggers') : t('clips.triggers')}</label>
             <div class="trigger-list" data-kind="triggers">
-                ${clipTriggerPills('triggers', cfg.triggers || [], events)}
+                ${clipTriggerPills('triggers', cfg.triggers || [], clip.name)}
             </div>
 
             ${cfg.loop ? `
             <label>${t('clips.stopTriggers')}</label>
             <div class="trigger-list" data-kind="stopTriggers">
-                ${clipTriggerPills('stopTriggers', cfg.stopTriggers || [], events)}
+                ${clipTriggerPills('stopTriggers', cfg.stopTriggers || [], clip.name)}
             </div>` : ''}
         </div>`
         : `
@@ -2151,6 +2327,8 @@ function clipRow(clip) {
         clipManager.updateConfig(clip.name, { loop: e.target.checked });
         renderAnimationsPanel();
     };
+    const hold = row.querySelector('.hold-toggle');
+    if (hold) hold.onchange = (e) => clipManager.updateConfig(clip.name, { hold: e.target.checked });
 
     row.querySelector('.speed-input').oninput = (e) => {
         const raw = parseFloat(e.target.value);
@@ -2158,18 +2336,22 @@ function clipRow(clip) {
         clipManager.updateConfig(clip.name, { speed: raw });
     };
 
-    row.querySelectorAll('.trigger-list input[type="checkbox"]').forEach(cb => {
-        cb.onchange = () => {
-            const kind = cb.dataset.kind;
-            const checked = Array.from(
-                row.querySelectorAll(`.trigger-list input[type="checkbox"][data-kind="${kind}"]:checked`)
-            ).map(el => el.value);
-            clipManager.updateConfig(clip.name, { [kind]: checked });
-        };
-    });
+    wireTriggerPickers(row, (kind, ids) => clipManager.updateConfig(clip.name, { [kind]: ids }));
 
     return row;
 }
+
+function testTriggerOptions() {
+    const groupLabel = (g) => { const k = `triggerGroups.${g}`; const v = t(k); return v === k ? g : v; };
+    const character = CHARACTER_SUBJECTS.flatMap(s => CHARACTER_EVENTS.map(e => `${s}_${e}`));
+    return [
+        ...listTriggerGroups().map(g => `<optgroup label="${groupLabel(g.group)}">${g.triggers.map(d => `<option value="${d.id}">${eventLabel(d.id)}</option>`).join('')}</optgroup>`),
+        `<optgroup label="${t('triggerPicker.characters')}">${character.map(id => `<option value="${id}">${eventLabel(id)}</option>`).join('')}</optgroup>`
+    ].join('');
+}
+
+// Host-announced triggers appear in every picker as soon as they're known.
+onCatalogChange(() => renderAnimationsPanel());
 
 function renderClipsSection(pane) {
     // Scene-only; asset clips live under their asset in the Assets tab.
@@ -2222,6 +2404,22 @@ export function renderAnimationsPanel() {
         <button id="stopAllBtn">${t('animations.stopAll')}</button>
     `;
     pane.appendChild(addBar);
+
+    const testBar = document.createElement('div');
+    testBar.className = 'add-bar test-trigger-bar';
+    testBar.title = t('animations.testTriggerTitle');
+    testBar.innerHTML = `
+        <span class="muted">${t('animations.testTrigger')}</span>
+        <select id="testTriggerSelect">
+            ${testTriggerOptions()}
+        </select>
+        <button id="testTriggerBtn">▶</button>
+    `;
+    pane.appendChild(testBar);
+    testBar.querySelector('#testTriggerBtn').onclick = () => {
+        testFire(testBar.querySelector('#testTriggerSelect').value);
+    };
+
     addBar.querySelector('#addSeqBtn').onclick = () => {
         const target = addBar.querySelector('#newSeqTarget').value;
         if (!target) return;
@@ -2239,4 +2437,15 @@ export function renderAnimationsPanel() {
     };
 
     renderClipsSection(pane);
+}
+
+// Switches to the Animations tab with this sequence expanded and scrolled into view
+// (used by the linked-animation lists in the Lights / Characters / Camera tabs).
+export function revealSequence(id) {
+    if (!sequencer.getSequence(id)) return;
+    expandedSequences.add(id);
+    document.querySelector('.tab-btn[data-tab="animations"]')?.click();
+    renderAnimationsPanel();
+    const row = document.querySelector(`.tab-pane[data-tab="animations"] .seq-row[data-id="${CSS.escape(id)}"]`);
+    row?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 }

@@ -1,11 +1,16 @@
 import { registry } from './registry.js';
-import { SHADOW_MAP_TYPES, TONE_MAPPING_TYPES, SKYBOX_MAPPINGS } from './registry.js';
+import { SHADOW_MAP_TYPES, TONE_MAPPING_TYPES, SKYBOX_MAPPINGS, ENVIRONMENT_MODES } from './registry.js';
 import { t } from '../i18n.js';
 import { bindingSelectHtml, effectiveColor } from './colorBinding.js';
 import { onTeamColorsChange } from '../state/teamColors.js';
 import { FILTER_TYPES } from '../scene/postFx.js';
+import { getEditorPreview, setEditorPreview } from '../state/editorPreview.js';
 
 let teamColorsSubscribed = false;
+
+function refreshLabel(rate) {
+    return rate > 0 ? t('world.envRefreshRate').replace('{n}', rate) : t('world.envRefreshOnce');
+}
 
 const SHADOW_MAP_SIZES = [256, 512, 1024, 2048, 4096];
 
@@ -122,7 +127,15 @@ export function renderWorldPanel() {
     const hasImage = !!w.skyboxImage;
     const transparent = !!w.transparentBackground;
     const disAttr = transparent ? 'disabled' : '';
+    const preview = getEditorPreview();
     pane.innerHTML = `
+        <div class="editor-row">
+            <div class="row-head"><strong>${t('world.editorPreview')}</strong></div>
+            <div class="row-body">
+                <label><input type="checkbox" id="previewDefaultChars" ${preview.showDefaultCharacters ? 'checked' : ''}> ${t('world.showDefaultCharacters')}</label>
+                <label><input type="checkbox" id="previewHostPicks" ${preview.receiveHostPicks ? 'checked' : ''}> ${t('world.receiveHostPicks')}</label>
+            </div>
+        </div>
         <div class="editor-row">
             <div class="row-head"><strong>${t('world.skybox')}</strong></div>
             <div class="row-body">
@@ -153,7 +166,7 @@ export function renderWorldPanel() {
                             </select>
                         </label>
                     ` : ''}
-                    <div class="hint">${transparent ? t('world.transparentHint') : t('world.imageOverridesColor')}</div>
+                    ${transparent ? '' : `<div class="hint">${t('world.skyboxRatioHint')}</div>`}
                 </div>
             </div>
         </div>
@@ -188,11 +201,11 @@ export function renderWorldPanel() {
                     <span id="worldShadowRadiusValue">${w.shadowRadius.toFixed(1)}</span>
                 </label>
                 <label class="slider-row">${t('world.dirBounds')}
-                    <input type="range" id="worldDirShadowBounds" min="5" max="60" step="1" value="${w.directionalShadowBounds}">
+                    <input type="range" id="worldDirShadowBounds" min="5" max="200" step="1" value="${w.directionalShadowBounds}">
                     <span id="worldDirShadowBoundsValue">${w.directionalShadowBounds.toFixed(0)}</span>
                 </label>
                 <label class="slider-row">${t('world.dirFar')}
-                    <input type="range" id="worldDirShadowFar" min="20" max="200" step="5" value="${w.directionalShadowFar}">
+                    <input type="range" id="worldDirShadowFar" min="20" max="500" step="5" value="${w.directionalShadowFar}">
                     <span id="worldDirShadowFarValue">${w.directionalShadowFar.toFixed(0)}</span>
                 </label>
             </div>
@@ -211,6 +224,100 @@ export function renderWorldPanel() {
                     <input type="range" id="worldToneExposure" min="0" max="4" step="0.01" value="${w.toneMappingExposure}">
                     <span id="worldToneExposureValue">${w.toneMappingExposure.toFixed(2)}</span>
                 </label>
+            </div>
+        </div>
+        <div class="editor-row">
+            <div class="row-head"><strong>${t('world.environment')}</strong></div>
+            <div class="row-body">
+                <label>${t('world.envSource')}
+                    <select id="worldEnvironment">
+                        ${ENVIRONMENT_MODES.map(name =>
+                            `<option value="${name}" ${name === w.environment ? 'selected' : ''}>${t('world.env' + name)}</option>`
+                        ).join('')}
+                    </select>
+                </label>
+                <label class="slider-row">${t('world.envIntensity')}
+                    <input type="range" id="worldEnvIntensity" min="0" max="3" step="0.01" value="${w.environmentIntensity}">
+                    <span id="worldEnvIntensityValue">${w.environmentIntensity.toFixed(2)}</span>
+                </label>
+                ${w.environment === 'Scene' ? `
+                <label class="slider-row">${t('world.envRefresh')}
+                    <input type="range" id="worldEnvRefresh" min="0" max="10" step="0.5" value="${w.environmentRefreshRate}">
+                    <span id="worldEnvRefreshValue">${refreshLabel(w.environmentRefreshRate)}</span>
+                </label>
+                <div class="button-row"><button id="worldEnvCapture">${t('world.envCaptureNow')}</button></div>` : ''}
+            </div>
+        </div>
+        <div class="editor-row">
+            <div class="row-head"><strong>${t('world.rimLight')}</strong></div>
+            <div class="row-body">
+                <label><input type="checkbox" id="worldRimEnabled" ${w.rimLightEnabled ? 'checked' : ''}> ${t('world.rimLightEnabled')}</label>
+                ${w.rimLightEnabled ? `
+                <label>${t('world.rimLightColor')}
+                    <input type="color" id="worldRimColor" value="${w.rimLightColor}">
+                </label>
+                <label class="slider-row">${t('world.rimLightIntensity')}
+                    <input type="range" id="worldRimIntensity" min="0" max="3" step="0.01" value="${w.rimLightIntensity}">
+                    <span id="worldRimIntensityValue">${w.rimLightIntensity.toFixed(2)}</span>
+                </label>
+                <label class="slider-row">${t('world.rimLightSharpness')}
+                    <input type="range" id="worldRimSharpness" min="1" max="8" step="0.1" value="${w.rimLightSharpness}">
+                    <span id="worldRimSharpnessValue">${w.rimLightSharpness.toFixed(1)}</span>
+                </label>` : ''}
+            </div>
+        </div>
+        <div class="editor-row">
+            <div class="row-head"><strong>${t('world.atmosphere')}</strong></div>
+            <div class="row-body">
+                <label><input type="checkbox" id="worldAtmoEnabled" ${w.atmosphereEnabled ? 'checked' : ''}> ${t('world.atmosphereEnabled')}</label>
+                ${w.atmosphereEnabled ? `
+                <label>${t('world.atmoColor')}
+                    <input type="color" id="worldAtmoColor" value="${w.atmosphereColor}">
+                </label>
+                <label class="slider-row">${t('world.atmoCount')}
+                    <input type="range" id="worldAtmoCount" min="50" max="3000" step="50" value="${w.atmosphereCount}">
+                    <span id="worldAtmoCountValue">${Number(w.atmosphereCount).toFixed(0)}</span>
+                </label>
+                <label class="slider-row">${t('world.atmoSize')}
+                    <input type="range" id="worldAtmoSize" min="0.02" max="0.4" step="0.01" value="${w.atmosphereSize}">
+                    <span id="worldAtmoSizeValue">${Number(w.atmosphereSize).toFixed(2)}</span>
+                </label>
+                <label class="slider-row">${t('world.atmoOpacity')}
+                    <input type="range" id="worldAtmoOpacity" min="0" max="2" step="0.01" value="${w.atmosphereOpacity}">
+                    <span id="worldAtmoOpacityValue">${Number(w.atmosphereOpacity).toFixed(2)}</span>
+                </label>
+                <label class="slider-row">${t('world.atmoSpeed')}
+                    <input type="range" id="worldAtmoSpeed" min="0" max="4" step="0.05" value="${w.atmosphereSpeed}">
+                    <span id="worldAtmoSpeedValue">${Number(w.atmosphereSpeed).toFixed(2)}</span>
+                </label>` : ''}
+            </div>
+        </div>
+        <div class="editor-row">
+            <div class="row-head"><strong>${t('world.fog')}</strong></div>
+            <div class="row-body">
+                <label><input type="checkbox" id="worldFogEnabled" ${w.fogEnabled ? 'checked' : ''}> ${t('world.fogEnabled')}</label>
+                ${w.fogEnabled ? `
+                <label>${t('world.fogType')}
+                    <select id="worldFogType">
+                        <option value="Linear" ${w.fogType !== 'Exponential' ? 'selected' : ''}>${t('world.fogLinear')}</option>
+                        <option value="Exponential" ${w.fogType === 'Exponential' ? 'selected' : ''}>${t('world.fogExponential')}</option>
+                    </select>
+                </label>
+                <label><input type="checkbox" id="worldFogMatchSkybox" ${w.fogMatchSkybox ? 'checked' : ''}> ${t('world.fogMatchSkybox')}</label>
+                ${w.fogMatchSkybox ? '' : `<label>${t('world.fogColor')} <input type="color" id="worldFogColor" value="${w.fogColor}"></label>`}
+                ${w.fogType === 'Exponential' ? `
+                <label class="slider-row">${t('world.fogDensity')}
+                    <input type="range" id="worldFogDensity" min="0" max="0.1" step="0.001" value="${w.fogDensity}">
+                    <span id="worldFogDensityValue">${w.fogDensity.toFixed(3)}</span>
+                </label>` : `
+                <label class="slider-row">${t('world.fogNear')}
+                    <input type="range" id="worldFogNear" min="0" max="300" step="1" value="${w.fogNear}">
+                    <span id="worldFogNearValue">${w.fogNear.toFixed(0)}</span>
+                </label>
+                <label class="slider-row">${t('world.fogFar')}
+                    <input type="range" id="worldFogFar" min="1" max="1000" step="1" value="${w.fogFar}">
+                    <span id="worldFogFarValue">${w.fogFar.toFixed(0)}</span>
+                </label>`}` : ''}
             </div>
         </div>
         <div class="editor-row">
@@ -254,6 +361,9 @@ export function renderWorldPanel() {
         registry.updateWorld({ transparentBackground: e.target.checked });
         renderWorldPanel();
     };
+    pane.querySelector('#previewDefaultChars').onchange = (e) => setEditorPreview({ showDefaultCharacters: e.target.checked });
+    pane.querySelector('#previewHostPicks').onchange = (e) => setEditorPreview({ receiveHostPicks: e.target.checked });
+
     pane.querySelector('#worldBgColor').oninput = (e) => {
         registry.updateWorld({ backgroundColor: e.target.value });
     };
@@ -342,6 +452,82 @@ export function renderWorldPanel() {
     pane.querySelector('#worldToneMapping').onchange = (e) => {
         registry.updateWorld({ toneMapping: e.target.value });
     };
+
+    pane.querySelector('#worldEnvironment').onchange = (e) => {
+        registry.updateWorld({ environment: e.target.value });
+        renderWorldPanel();
+    };
+    const envRefresh = pane.querySelector('#worldEnvRefresh');
+    if (envRefresh) {
+        envRefresh.oninput = () => {
+            pane.querySelector('#worldEnvRefreshValue').textContent = refreshLabel(parseFloat(envRefresh.value));
+            registry.updateWorld({ environmentRefreshRate: parseFloat(envRefresh.value) });
+        };
+        pane.querySelector('#worldEnvCapture').onclick = () => registry.markEnvironmentDirty();
+    }
+
+    pane.querySelector('#worldRimEnabled').onchange = (e) => {
+        registry.updateWorld({ rimLightEnabled: e.target.checked });
+        renderWorldPanel();
+    };
+    const rimColor = pane.querySelector('#worldRimColor');
+    if (rimColor) {
+        rimColor.oninput = () => registry.updateWorld({ rimLightColor: rimColor.value });
+        for (const [id, key, digits] of [['worldRimIntensity', 'rimLightIntensity', 2], ['worldRimSharpness', 'rimLightSharpness', 1]]) {
+            const input = pane.querySelector('#' + id);
+            input.oninput = () => {
+                pane.querySelector(`#${id}Value`).textContent = parseFloat(input.value).toFixed(digits);
+                registry.updateWorld({ [key]: parseFloat(input.value) });
+            };
+        }
+    }
+    pane.querySelector('#worldAtmoEnabled').onchange = (e) => {
+        registry.updateWorld({ atmosphereEnabled: e.target.checked });
+        renderWorldPanel();
+    };
+    const atmoColor = pane.querySelector('#worldAtmoColor');
+    if (atmoColor) {
+        atmoColor.oninput = () => registry.updateWorld({ atmosphereColor: atmoColor.value });
+        for (const [id, key, digits] of [['worldAtmoCount', 'atmosphereCount', 0], ['worldAtmoSize', 'atmosphereSize', 2], ['worldAtmoOpacity', 'atmosphereOpacity', 2], ['worldAtmoSpeed', 'atmosphereSpeed', 2]]) {
+            const input = pane.querySelector('#' + id);
+            input.oninput = () => {
+                pane.querySelector(`#${id}Value`).textContent = parseFloat(input.value).toFixed(digits);
+                registry.updateWorld({ [key]: parseFloat(input.value) });
+            };
+        }
+    }
+    const envIntInput = pane.querySelector('#worldEnvIntensity');
+    const envIntLabel = pane.querySelector('#worldEnvIntensityValue');
+    envIntInput.oninput = () => {
+        envIntLabel.textContent = parseFloat(envIntInput.value).toFixed(2);
+        registry.updateWorld({ environmentIntensity: parseFloat(envIntInput.value) });
+    };
+
+    pane.querySelector('#worldFogEnabled').onchange = (e) => {
+        registry.updateWorld({ fogEnabled: e.target.checked });
+        renderWorldPanel();
+    };
+    const fogType = pane.querySelector('#worldFogType');
+    if (fogType) fogType.onchange = (e) => {
+        registry.updateWorld({ fogType: e.target.value });
+        renderWorldPanel();
+    };
+    const fogMatch = pane.querySelector('#worldFogMatchSkybox');
+    if (fogMatch) fogMatch.onchange = (e) => {
+        registry.updateWorld({ fogMatchSkybox: e.target.checked });
+        renderWorldPanel();
+    };
+    const fogColor = pane.querySelector('#worldFogColor');
+    if (fogColor) fogColor.oninput = (e) => registry.updateWorld({ fogColor: e.target.value });
+    for (const [id, key, digits] of [['worldFogNear', 'fogNear', 0], ['worldFogFar', 'fogFar', 0], ['worldFogDensity', 'fogDensity', 3]]) {
+        const input = pane.querySelector(`#${id}`);
+        if (!input) continue;
+        input.oninput = () => {
+            const v = parseFloat(input.value);
+            pane.querySelector(`#${id}Value`).textContent = v.toFixed(digits);
+            registry.updateWorld({ [key]: v });
+        };
+    }
 
     pane.querySelector('#worldCharFadeEnabled').onchange = (e) => {
         registry.updateWorld({ characterFadeEnabled: e.target.checked });

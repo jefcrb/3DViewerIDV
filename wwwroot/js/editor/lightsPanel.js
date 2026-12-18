@@ -1,6 +1,7 @@
-import { registry, intToHex } from './registry.js';
+import { registry, intToHex, FILE_LIGHTS_INTENSITY_RANGE } from './registry.js';
 import { selectTarget } from './editorMode.js';
 import { t } from '../i18n.js';
+import { linkedAnimationsHtml } from './linkedAnimations.js';
 import { bindingSelectHtml, effectiveColor } from './colorBinding.js';
 
 const LIGHT_TYPES = ['Directional', 'Point', 'Spot', 'Hemisphere', 'Ambient'];
@@ -86,6 +87,12 @@ function lightRow(spec) {
             ${showPointExtras ? `
             <label class="slider-row">${t('lights.distance')} <input type="number" step="0.5" value="${spec.extras?.distance ?? 0}" class="distance-input"></label>` : ''}
             <label><input type="checkbox" class="shadow-input" ${spec.castShadow ? 'checked' : ''}> ${t('lights.castShadows')}</label>
+            ${showPosition ? `
+            <label title="${t('lights.flareHint')}"><input type="checkbox" class="flare-input" ${spec.extras?.flare > 0 ? 'checked' : ''}> ${t('lights.flare')}</label>
+            ${spec.extras?.flare > 0 ? `
+            <label class="slider-row">${t('lights.flareStrength')} <input type="range" min="0" max="3" step="0.01" value="${spec.extras?.flareStrength ?? 1}" class="flare-strength-input"></label>
+            <label class="slider-row">${t('lights.flareSize')} <input type="range" min="0.02" max="0.5" step="0.005" value="${spec.extras?.flareSize ?? 0.12}" class="flare-size-input"></label>
+            <label class="slider-row">${t('lights.flareStreak')} <input type="range" min="0" max="3" step="0.01" value="${spec.extras?.flareStreak ?? 0.6}" class="flare-streak-input"></label>` : ''}` : ''}
         </div>` : `
         <div class="seq-summary">
             <div class="seq-trigger-line">
@@ -96,6 +103,7 @@ function lightRow(spec) {
                 <span class="light-swatch" style="background:${colorDisplay}" title="${colorDisplay}"></span>
             </div>
         </div>`}
+        ${linkedAnimationsHtml(`light:${spec.id}`)}
     `;
 
     row.querySelector('.asset-caret').onclick = (e) => {
@@ -194,6 +202,12 @@ function lightRow(spec) {
         if (showPointExtras) {
             extras.distance = parseFloat(row.querySelector('.distance-input').value);
         }
+        const flareEl = row.querySelector('.flare-input');
+        if (flareEl) {
+            extras.flare = flareEl.checked ? 1 : 0;
+            const num = (cls, key) => { const el = row.querySelector(cls); if (el) extras[key] = parseFloat(el.value); };
+            num('.flare-strength-input', 'flareStrength'); num('.flare-size-input', 'flareSize'); num('.flare-streak-input', 'flareStreak');
+        }
         partial.extras = extras;
         return partial;
     };
@@ -201,6 +215,11 @@ function lightRow(spec) {
     row.querySelectorAll('.row-body input, .row-body select').forEach(el => {
         const type = el.type;
         if (el.classList.contains('color-binding-select')) {
+            el.onchange = () => {
+                registry.updateLight(spec.id, readPartial(), { trackSpotTarget: true });
+                renderLightsPanel();
+            };
+        } else if (el.classList.contains('flare-input')) {
             el.onchange = () => {
                 registry.updateLight(spec.id, readPartial(), { trackSpotTarget: true });
                 renderLightsPanel();
@@ -215,13 +234,56 @@ function lightRow(spec) {
     return row;
 }
 
+// Log-scale slider: useful values span 0.01 (dim accent) to a few hundred (legacy scenes).
+const [FL_MIN, FL_MAX] = FILE_LIGHTS_INTENSITY_RANGE;
+const flToSlider = v => Math.log(Math.max(FL_MIN, v) / FL_MIN) / Math.log(FL_MAX / FL_MIN);
+const flFromSlider = x => FL_MIN * Math.pow(FL_MAX / FL_MIN, x);
+const flFormat = v => v >= 10 ? v.toFixed(0) : v.toFixed(2);
+
+function fileLightsRow(count) {
+    const w = registry.world;
+    const row = document.createElement('div');
+    row.className = 'editor-note file-lights-row row-body';
+    row.title = t('lights.fileLightsHint');
+    row.innerHTML = `
+        <label><input type="checkbox" id="fileLightsEnabled" ${w.fileLightsEnabled ? 'checked' : ''}>
+            ${t('lights.fileLights').replace('{n}', count)}</label>
+        <label class="slider-row">${t('lights.intensity')}
+            <input type="range" id="fileLightsIntensity" min="0" max="1" step="0.001"
+                value="${flToSlider(w.fileLightsIntensity)}" ${w.fileLightsEnabled ? '' : 'disabled'}>
+            <span id="fileLightsIntensityValue">${flFormat(w.fileLightsIntensity)}</span>
+        </label>`;
+    const slider = row.querySelector('#fileLightsIntensity');
+    row.querySelector('#fileLightsEnabled').onchange = (e) => {
+        registry.updateWorld({ fileLightsEnabled: e.target.checked });
+        slider.disabled = !e.target.checked;
+    };
+    slider.oninput = () => {
+        const v = flFromSlider(parseFloat(slider.value));
+        row.querySelector('#fileLightsIntensityValue').textContent = flFormat(v);
+        registry.updateWorld({ fileLightsIntensity: v });
+    };
+    return row;
+}
+
 export function renderLightsPanel() {
     const pane = document.querySelector('.tab-pane[data-tab="lights"]');
     if (!pane) return;
     pane.innerHTML = '';
 
+    if (registry.shadowLimited.size > 0) {
+        const note = document.createElement('div');
+        note.className = 'editor-note shadow-limit-note';
+        const names = [...registry.shadowLimited].map(id => registry.getLight(id)?.spec.name).filter(Boolean);
+        note.innerHTML = `<p><strong>⚠ ${t('lights.shadowLimitTitle')}</strong> ${t('lights.shadowLimitBody').replace('{names}', names.join(', '))}</p>`;
+        pane.appendChild(note);
+    }
+
     const list = document.createElement('div');
     list.className = 'editor-list';
+    const fileLights = registry.listFileLights();
+    if (fileLights.length) pane.appendChild(fileLightsRow(fileLights.length));
+
     registry.listLights().forEach(spec => list.appendChild(lightRow(spec)));
     pane.appendChild(list);
 
@@ -241,3 +303,5 @@ export function renderLightsPanel() {
         }
     };
 }
+
+registry.addEventListener('lights:shadowLimit', () => renderLightsPanel());

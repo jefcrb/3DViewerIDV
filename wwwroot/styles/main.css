@@ -422,6 +422,22 @@ body select option {
     color: white;
 }
 .editor-actions #saveAllBtn:hover { background: #6750d4; }
+/* Save icon: autosave state at a glance (asterisk = change not on disk yet, red = failed) */
+.editor-actions #saveAllBtn { position: relative; display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; }
+.editor-actions #saveAllBtn .save-icon { display: block; }
+#saveAllBtn .save-badge {
+    position: absolute; top: -5px; right: -5px; min-width: 12px; height: 12px; border-radius: 6px;
+    font-size: 11px; line-height: 14px; font-weight: 700; text-align: center; display: none;
+}
+#saveAllBtn[data-state="pending"] .save-badge,
+#saveAllBtn[data-state="saving"] .save-badge { display: block; color: #ffd166; }
+#saveAllBtn[data-state="pending"] .save-badge::before,
+#saveAllBtn[data-state="saving"] .save-badge::before { content: '*'; }
+#saveAllBtn[data-state="error"] { background: #c0392b; }
+#saveAllBtn[data-state="error"] .save-badge { display: block; background: #ff6b6b; color: #fff; }
+#saveAllBtn[data-state="error"] .save-badge::before { content: '!'; }
+.editor-actions .header-sep { width: 1px; align-self: stretch; background: #3c3c3c; margin: 2px 2px; }
+.editor-actions .gizmo-btn:disabled { opacity: 0.35; cursor: default; }
 
 .editor-tabs {
     display: flex;
@@ -614,7 +630,8 @@ body select option {
 .row-head .remove-btn,
 .row-head .play-btn,
 .row-head .duplicate-btn,
-.row-head .scrub-btn {
+.row-head .scrub-btn,
+.la-item .play-btn {
     background: #2c2c2c;
     border: 1px solid #3c3c3c;
     color: #e5e5e5;
@@ -624,12 +641,14 @@ body select option {
     cursor: pointer;
 }
 .row-head .remove-btn { color: #ff8080; }
-.row-head .play-btn { color: #80ff80; }
+.row-head .play-btn,
+.la-item .play-btn { color: #80ff80; }
 .row-head .scrub-btn { color: #7bb1ff; }
 .row-head .scrub-btn.active { background: #3a4a6c; border-color: #5a7ab0; }
 .row-head .scrub-btn:disabled { opacity: 0.4; cursor: default; }
 .row-head .select-btn:hover,
 .row-head .play-btn:hover,
+.la-item .play-btn:hover,
 .row-head .duplicate-btn:hover,
 .row-head .scrub-btn:not(:disabled):hover,
 .row-head .remove-btn:hover { background: #3c3c3c; }
@@ -638,10 +657,11 @@ body select option {
    so a horizontal slider has room to breathe (the animations tab is narrow). */
 .sequence-scrub-bar {
     position: fixed;
-    left: 50%;
+    /* Right of #editorPanel (left 12 + width 360 + gap 12) so the panel stays usable. */
+    left: 384px;
+    right: 20px;
     bottom: 20px;
-    transform: translateX(-50%);
-    width: min(1040px, calc(100vw - 40px));
+    max-width: 1040px;
     background: rgba(30, 30, 30, 0.95);
     border: 1px solid #3c3c3c;
     border-radius: 8px;
@@ -1555,6 +1575,7 @@ select.color-binding-select {
 }
 .editor-note p { margin: 4px 0; }
 .editor-note strong { color: #e5e5e5; }
+.file-lights-row > label:first-child { color: #e5e5e5; }
 
 .trigger-list {
     display: flex;
@@ -1580,6 +1601,25 @@ select.color-binding-select {
     color: white;
 }
 .trigger-pill input { margin: 0; }
+
+/* Compact trigger picker (editor/triggerGrid.js) */
+.trigger-list { flex-direction: column; align-items: flex-start; }
+.trigger-grid {
+    display: grid;
+    grid-template-columns: auto repeat(var(--tg-cols, 5), 1fr);
+    align-items: center;
+    gap: 1px 2px;
+    width: 100%;
+    font-size: 10px;
+}
+.tg-col-label { text-align: center; color: #8a8a8a; white-space: nowrap; }
+.tg-row-label { color: #b3b3b3; padding-right: 8px; white-space: nowrap; }
+.tg-cell { display: flex; justify-content: center; padding: 2px 0; border-radius: 3px; cursor: pointer; }
+.tg-cell:hover { background: #333; }
+.tg-cell:has(input:checked) { background: rgba(123, 97, 255, 0.25); }
+.tg-cell input { margin: 0; cursor: pointer; accent-color: #7b61ff; }
+.test-trigger-bar { align-items: center; }
+.test-trigger-bar select { flex: 1; min-width: 0; }
 
 /* ==================== KEYFRAME EDITOR ==================== */
 
@@ -2019,3 +2059,103 @@ select.color-binding-select {
 #feedbackTab .feedback-github:hover {
     text-decoration: underline;
 }
+
+/* Too narrow to fit beside the editor panel: fall back to full width over it. */
+@media (max-width: 900px) {
+    .sequence-scrub-bar { left: 20px; }
+}
+
+/* The feedback box shares the bottom-right corner with the timeline drawer. */
+body.scrub-open #feedbackTab { display: none !important; }
+
+/* Loop interruption settings + collapsible stop triggers (animations panel) */
+.interrupt-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: 11px; }
+.interrupt-row label { display: flex; align-items: center; gap: 4px; }
+.interrupt-row .blend-input { width: 48px; }
+details.stop-triggers > summary { cursor: pointer; color: #b3b3b3; font-size: 11px; margin: 2px 0; }
+
+.shadow-limit-note { border-color: #8a6d1f; background: #2a2414; }
+
+/* Non-character triggers: removable chips + grouped "Add trigger" dropdown */
+.trigger-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; width: 100%; }
+.trigger-chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    background: #7b61ff; border: 1px solid #6750d4; color: white;
+    border-radius: 12px; padding: 1px 4px 1px 8px; font-size: 10px; cursor: pointer; user-select: none;
+}
+.row-body .trigger-chip, .asset-clip-body .trigger-chip { color: #fff; flex-direction: row; }
+.trigger-chip .chip-x { opacity: 0.75; padding: 0 3px; }
+.trigger-chip:hover .chip-x { opacity: 1; }
+.trigger-add { font-size: 10px; max-width: 100%; }
+
+.seq-orphan-note { margin: 4px 0; padding: 4px 6px; border-radius: 4px; background: #2a2414; border: 1px solid #8a6d1f; color: #ffd166; font-size: 10px; }
+
+
+/* Uniform trigger picker (editor/triggerGrid.js): one row per broad trigger, sub-options as toggles */
+.tp { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.tp-row { border: 1px solid #3c3c3c; border-radius: 5px; padding: 4px 6px; background: #232323; }
+.tp-row-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.tp-row-label { color: #e5e5e5; font-size: 11px; font-weight: 600; }
+.tp-remove { background: none; border: none; color: #8a8a8a; cursor: pointer; font-size: 13px; padding: 0 2px; }
+.tp-remove:hover { color: #ff6b6b; }
+.tp-items { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
+.row-body .tp-item, .asset-clip-body .tp-item {
+    display: inline-flex; flex-direction: row; align-items: center;
+    background: #2c2c2c; border: 1px solid #3c3c3c; border-radius: 10px;
+    padding: 1px 8px; font-size: 10px; color: #b3b3b3; cursor: pointer; user-select: none;
+}
+.tp-item:has(input:checked) { background: #7b61ff; border-color: #6750d4; color: #fff; }
+.tp .trigger-add { align-self: flex-start; font-size: 10px; max-width: 100%; }
+
+.row-body .tp-remove, .asset-clip-body .tp-remove { background: none; border: none; padding: 0 4px; color: #8a8a8a; }
+.row-body .tp-remove:hover, .asset-clip-body .tp-remove:hover { background: none; color: #ff6b6b; }
+
+/* Trigger picker: larger targets + icons */
+.tp { gap: 6px; }
+.tp-row { padding: 6px 8px; }
+.tp-row-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.tp-row-label .tp-icon { color: #b9a8ff; flex: none; }
+.tp-items { gap: 5px; margin-top: 6px; }
+.row-body .tp-item, .asset-clip-body .tp-item { gap: 5px; padding: 4px 11px; font-size: 12px; border-radius: 13px; }
+.tp-item .tp-icon { flex: none; opacity: .85; }
+.tp-item:has(input:checked) .tp-icon { opacity: 1; }
+.tp .trigger-add { font-size: 12px; padding: 3px 6px; }
+
+/* "+ Add trigger" menu with icons */
+.tp-add { position: relative; align-self: flex-start; }
+.row-body .tp-add-btn, .asset-clip-body .tp-add-btn { font-size: 12px; padding: 4px 10px; }
+.tp-menu {
+    position: fixed; z-index: 1100; min-width: 210px;
+    max-height: 440px; overflow-y: auto; padding: 4px;
+    background: #2a2a2a; border: 1px solid #4a4a4a; border-radius: 6px; box-shadow: 0 6px 20px rgba(0, 0, 0, .55);
+    display: flex; flex-direction: column;
+}
+.tp-menu[hidden] { display: none; }
+.row-body .tp-menu-item, .asset-clip-body .tp-menu-item, .tp-menu-item {
+    display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+    background: none; border: none; border-radius: 4px; padding: 6px 8px;
+    color: #e5e5e5; font-size: 12px; cursor: pointer;
+}
+.tp-menu-item:hover, .row-body .tp-menu-item:hover { background: #7b61ff; color: #fff; }
+.tp-menu-item .tp-icon { color: #b9a8ff; flex: none; }
+.tp-menu-item:hover .tp-icon { color: #fff; }
+
+/* Linked animations: compact list under a light / slot / camera row head */
+.linked-anims:empty { display: none; }
+.linked-anims { margin-top: 8px; padding-top: 6px; border-top: 1px solid #333; display: flex; flex-direction: column; gap: 4px; }
+.la-title { font-size: 10px; color: #888; text-transform: uppercase; letter-spacing: .04em; }
+.la-item { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11px; }
+.la-item .play-btn { flex: none; }
+.la-item .la-name { flex: 0 1 auto; min-width: 0; padding: 0; border: 0; background: none; color: #8ab4ff; font-size: 11px; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.la-item .la-name:hover { text-decoration: underline; }
+.la-item .la-loop { flex: none; color: #888; }
+.la-item .la-triggers { flex: 1 1 0; min-width: 0; color: #888; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+/* Collapsed light cards inset their summary by 8px; line the list up with it. */
+.seq-row:not(.open) .linked-anims { margin: 4px 8px 6px; }
+
+/* Card flashed after picking its object in the viewport */
+@keyframes flashHighlight {
+    0%, 30% { box-shadow: 0 0 0 2px #7b61ff, 0 0 14px rgba(123, 97, 255, .6); background-color: #2e2a44; }
+    100% { box-shadow: 0 0 0 0 rgba(123, 97, 255, 0); }
+}
+.editor-row.flash-highlight { animation: flashHighlight 1.2s ease-out; }

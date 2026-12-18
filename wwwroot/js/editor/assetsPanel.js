@@ -4,6 +4,7 @@ import { t } from '../i18n.js';
 import { SCENE_ID } from '../config.js';
 import { clipManager } from '../animation/clips.js';
 import { listKnownEvents, eventLabel, playClip, stopClip } from '../animation/triggers.js';
+import { triggerGridHtml, wireTriggerPickers } from './triggerGrid.js';
 
 const RAD2DEG = 180 / Math.PI;
 const DEG2RAD = Math.PI / 180;
@@ -11,13 +12,8 @@ const DEG2RAD = Math.PI / 180;
 const expandedAssets = new Set();
 const expandedAssetClips = new Set();
 
-function triggerPills(kind, current, events) {
-    return events.map(e => `
-        <label class="trigger-pill">
-            <input type="checkbox" data-kind="${kind}" value="${e}" ${current.includes(e) ? 'checked' : ''}>
-            ${eventLabel(e)}
-        </label>
-    `).join('');
+function triggerPills(kind, current, clipName) {
+    return triggerGridHtml(kind, current, `clip:${clipName}`);
 }
 
 function clipBlock(clip) {
@@ -42,17 +38,22 @@ function clipBlock(clip) {
                     <input type="checkbox" class="loop-toggle" ${cfg.loop ? 'checked' : ''}>
                     ${t('clips.loop')}
                 </label>
+                ${cfg.loop ? '' : `
+            <label class="loop-row">
+                <input type="checkbox" class="hold-toggle" ${cfg.hold ? 'checked' : ''}>
+                ${t('clips.hold')}
+            </label>`}
                 <label>${t('clips.speed')}
                     <input type="number" class="speed-input" step="0.1" min="0.05" value="${(cfg.speed ?? 1.0).toFixed(2)}">
                 </label>
                 <label>${cfg.loop ? t('clips.startTriggers') : t('clips.triggers')}</label>
                 <div class="trigger-list" data-kind="triggers">
-                    ${triggerPills('triggers', cfg.triggers || [], events)}
+                    ${triggerPills('triggers', cfg.triggers || [], clip.name)}
                 </div>
                 ${cfg.loop ? `
                 <label>${t('clips.stopTriggers')}</label>
                 <div class="trigger-list" data-kind="stopTriggers">
-                    ${triggerPills('stopTriggers', cfg.stopTriggers || [], events)}
+                    ${triggerPills('stopTriggers', cfg.stopTriggers || [], clip.name)}
                 </div>` : ''}
             </div>` : `
             <div class="asset-clip-summary">
@@ -81,21 +82,15 @@ function wireClipBlock(root, clip) {
         clipManager.updateConfig(clip.name, { loop: e.target.checked });
         renderAssetsPanel();
     };
+    const hold = root.querySelector('.hold-toggle');
+    if (hold) hold.onchange = (e) => clipManager.updateConfig(clip.name, { hold: e.target.checked });
     const speed = root.querySelector('.speed-input');
     if (speed) speed.oninput = (e) => {
         const raw = parseFloat(e.target.value);
         if (Number.isNaN(raw) || raw <= 0) return;
         clipManager.updateConfig(clip.name, { speed: raw });
     };
-    root.querySelectorAll('.trigger-list input[type="checkbox"]').forEach(cb => {
-        cb.onchange = () => {
-            const kind = cb.dataset.kind;
-            const checked = Array.from(
-                root.querySelectorAll(`.trigger-list input[type="checkbox"][data-kind="${kind}"]:checked`)
-            ).map(el => el.value);
-            clipManager.updateConfig(clip.name, { [kind]: checked });
-        };
-    });
+    wireTriggerPickers(root, (kind, ids) => clipManager.updateConfig(clip.name, { [kind]: ids }));
 }
 
 function assetRow(spec) {
@@ -186,6 +181,8 @@ function assetRow(spec) {
         }
     };
     row.querySelector('.remove-btn').onclick = async () => {
+        // The .glb is deleted from the server, which undo can't bring back.
+        if (!confirm(t('assets.confirmRemove').replace('{name}', spec.name))) return;
         // Only delete the server-side file when no other asset references it.
         const shared = registry.listAssets().some(a => a.id !== spec.id && a.filename === spec.filename);
         if (!shared) {

@@ -1,6 +1,5 @@
 import { SCENE_ID } from '../config.js';
 
-const SETTINGS_FILE = `./scenes/${encodeURIComponent(SCENE_ID)}/settings.json`;
 const SETTINGS_API = `./api/settings?scene=${encodeURIComponent(SCENE_ID)}`;
 let lastLoaded = null;
 
@@ -78,17 +77,18 @@ export function migrate(settings) {
 
 export async function loadSettings() {
     try {
-        const response = await fetch(SETTINGS_FILE + '?t=' + Date.now());
+        const response = await fetch(SETTINGS_API + '&t=' + Date.now());
 
         if (response.ok) {
             const settings = await response.json();
+            if (!settings || Object.keys(settings).length === 0) {
+                console.log(`No settings for scene '${SCENE_ID}', using defaults`);
+                lastLoaded = null;
+                return null;
+            }
             lastLoaded = settings;
             console.log(`Settings loaded for scene '${SCENE_ID}'`);
             return migrate(settings);
-        } else if (response.status === 404) {
-            console.log(`No settings for scene '${SCENE_ID}', using defaults`);
-            lastLoaded = null;
-            return null;
         } else {
             console.error('Failed to load settings:', response.status);
             return null;
@@ -114,7 +114,7 @@ export async function saveSettings(patch) {
         });
 
         if (response.ok) {
-            console.log('Settings saved to viewer_settings.json');
+            console.log(`Settings saved for scene '${SCENE_ID}'`);
             return true;
         }
         console.error('Failed to save settings:', response.status);
@@ -156,7 +156,7 @@ export async function importSettings(file) {
         throw new Error('Settings file must contain a JSON object at the root');
     }
     const json = JSON.stringify(parsed, null, 2);
-    const response = await fetch('./api/settings', {
+    const response = await fetch(SETTINGS_API, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: json
