@@ -6,6 +6,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { DepthOfFieldPass } from './depthOfField.js';
+import { FlareOcclusionPass, FlareCompositePass, updateFlareUniforms } from './flares.js';
 
 // Screen-space post-processing pipeline. World settings drive an ordered list of enabled
 // filter passes that sit between the scene render and the sRGB output pass.
@@ -301,7 +302,14 @@ export class PostFxPipeline {
         this.renderPass = new RenderPass(scene, camera);
         this.outputPass = new OutputPass();
         this.composer.addPass(this.renderPass);
+        // Light glow flares: occlusion straight after the scene render (needs its depth), the
+        // glow itself after the OutputPass so colours are display-referred. Off while no flares.
+        this.flareOcclusion = new FlareOcclusionPass();
+        this.flareComposite = new FlareCompositePass(this.flareOcclusion);
+        this.flareOcclusion.enabled = this.flareComposite.enabled = false;
+        this.composer.addPass(this.flareOcclusion);
         this.composer.addPass(this.outputPass);
+        this.composer.addPass(this.flareComposite);
         // Keep the scene depth with the colour so depth-based filters (depth of field) can read it.
         for (const rt of [this.composer.renderTarget1, this.composer.renderTarget2]) {
             rt.depthTexture = new THREE.DepthTexture(1, 1);
@@ -352,8 +360,8 @@ export class PostFxPipeline {
             else p.material?.dispose?.();
         }
         this.filterPasses = [];
-        // Insert enabled passes between RenderPass (index 0) and OutputPass (index 1).
-        let insertAt = 1;
+        // Insert enabled passes after RenderPass (0) and the flare occlusion pass (1), before OutputPass.
+        let insertAt = 2;
         for (const spec of enabled) {
             const pass = buildPass(spec.type, { scene: this.scene, camera: this.renderPass.camera, size: this._size });
             if (!pass) continue;
@@ -368,6 +376,12 @@ export class PostFxPipeline {
     // fall back to renderer.render() for the cheapest path.
     hasFilters() {
         return this.filterPasses.length > 0;
+    }
+
+    // Flares from registry.listFlares(camera) for the camera being rendered.
+    setFlares(flares, camera) {
+        const n = flares.length ? updateFlareUniforms(flares, camera, this.flareOcclusion, this.flareComposite) : 0;
+        this.flareOcclusion.enabled = this.flareComposite.enabled = n > 0;
     }
 
     // Lens for depth of field: registry.lensFor(camera) for the live camera, null otherwise.

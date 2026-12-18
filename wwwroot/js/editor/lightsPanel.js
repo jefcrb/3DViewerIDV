@@ -87,6 +87,12 @@ function lightRow(spec) {
             ${showPointExtras ? `
             <label class="slider-row">${t('lights.distance')} <input type="number" step="0.5" value="${spec.extras?.distance ?? 0}" class="distance-input"></label>` : ''}
             <label><input type="checkbox" class="shadow-input" ${spec.castShadow ? 'checked' : ''}> ${t('lights.castShadows')}</label>
+            ${showPosition ? `
+            <label title="${t('lights.flareHint')}"><input type="checkbox" class="flare-input" ${spec.extras?.flare > 0 ? 'checked' : ''}> ${t('lights.flare')}</label>
+            ${spec.extras?.flare > 0 ? `
+            <label class="slider-row">${t('lights.flareStrength')} <input type="range" min="0" max="3" step="0.01" value="${spec.extras?.flareStrength ?? 1}" class="flare-strength-input"></label>
+            <label class="slider-row">${t('lights.flareSize')} <input type="range" min="0.02" max="0.5" step="0.005" value="${spec.extras?.flareSize ?? 0.12}" class="flare-size-input"></label>
+            <label class="slider-row">${t('lights.flareStreak')} <input type="range" min="0" max="3" step="0.01" value="${spec.extras?.flareStreak ?? 0.6}" class="flare-streak-input"></label>` : ''}` : ''}
         </div>` : `
         <div class="seq-summary">
             <div class="seq-trigger-line">
@@ -196,6 +202,12 @@ function lightRow(spec) {
         if (showPointExtras) {
             extras.distance = parseFloat(row.querySelector('.distance-input').value);
         }
+        const flareEl = row.querySelector('.flare-input');
+        if (flareEl) {
+            extras.flare = flareEl.checked ? 1 : 0;
+            const num = (cls, key) => { const el = row.querySelector(cls); if (el) extras[key] = parseFloat(el.value); };
+            num('.flare-strength-input', 'flareStrength'); num('.flare-size-input', 'flareSize'); num('.flare-streak-input', 'flareStreak');
+        }
         partial.extras = extras;
         return partial;
     };
@@ -203,6 +215,11 @@ function lightRow(spec) {
     row.querySelectorAll('.row-body input, .row-body select').forEach(el => {
         const type = el.type;
         if (el.classList.contains('color-binding-select')) {
+            el.onchange = () => {
+                registry.updateLight(spec.id, readPartial(), { trackSpotTarget: true });
+                renderLightsPanel();
+            };
+        } else if (el.classList.contains('flare-input')) {
             el.onchange = () => {
                 registry.updateLight(spec.id, readPartial(), { trackSpotTarget: true });
                 renderLightsPanel();

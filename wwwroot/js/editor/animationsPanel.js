@@ -2069,7 +2069,15 @@ function sequenceRow(spec) {
                 <label>${t('animations.blendBack')}
                     <input type="number" class="blend-input" min="0" max="5" step="0.1" value="${(spec.blendBack ?? 0).toFixed(1)}"> s
                 </label>` : ''}
-            </div>` : ''}
+            </div>` : `
+            <div class="interrupt-row" title="${t('animations.whenBusyTitle')}">
+                <label>${t('animations.whenBusy')}
+                    <select class="busy-select">
+                        <option value="interrupt" ${spec.whenBusy !== 'skip' ? 'selected' : ''}>${t('animations.busyInterrupt')}</option>
+                        <option value="skip" ${spec.whenBusy === 'skip' ? 'selected' : ''}>${t('animations.busySkip')}</option>
+                    </select>
+                </label>
+            </div>`}
 
 
             <label>${isLoop ? t('animations.startTriggers') : t('animations.triggers')}</label>
@@ -2186,6 +2194,8 @@ function sequenceRow(spec) {
         sequencer.updateSequence(spec.id, { loop: e.target.checked });
         renderAnimationsPanel();
     };
+    const busySel = row.querySelector('.busy-select');
+    if (busySel) busySel.onchange = (e) => sequencer.updateSequence(spec.id, { whenBusy: e.target.value });
     const interruptSel = row.querySelector('.interrupt-select');
     if (interruptSel) interruptSel.onchange = (e) => {
         sequencer.updateSequence(spec.id, { onInterrupt: e.target.value });

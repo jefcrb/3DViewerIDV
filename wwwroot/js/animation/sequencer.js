@@ -572,6 +572,9 @@ class Sequencer extends EventTarget {
             loop,
             // Loops only: what happens when a one-shot on the same object interrupts it.
             onInterrupt: spec.onInterrupt === 'stop' ? 'stop' : 'resume',
+            // One-shots only: 'skip' = don't start when triggered while another one-shot is
+            // already running on the same object (a loop still gets interrupted).
+            whenBusy: spec.whenBusy === 'skip' ? 'skip' : 'interrupt',
             // Legacy "Then play" link; converted to an "Animation finished" trigger by
             // migrateChains() (triggers.js) right after loading, and no longer saved.
             chainTo: typeof spec.chainTo === 'string' && spec.chainTo ? spec.chainTo : null,
@@ -1085,6 +1088,12 @@ class Sequencer extends EventTarget {
         // advances while frames render, so it is stale when a trigger fires on a hidden page.
         const nowS = performance.now() / 1000;
 
+        if (seq.whenBusy === 'skip' && !seq.loop && !opts.force) {
+            for (const [otherId, other] of this.active) {
+                if (otherId !== id && other.sequence.targets[0] === seq.targets[0] && !other.sequence.loop) return;
+            }
+        }
+
         // One object, one animation: whatever ran on this target is interrupted.
         this.suspended.delete(id);
         this.active.delete(id); // re-trigger moves it to the end of the map (applied last)
@@ -1261,6 +1270,7 @@ class Sequencer extends EventTarget {
             name: s.name,
             loop: !!s.loop,
             onInterrupt: s.onInterrupt || 'resume',
+            whenBusy: s.whenBusy || 'interrupt',
             blendBack: s.blendBack ?? DEFAULT_BLEND_BACK,
             triggers: [...s.triggers],
             stopTriggers: [...(s.stopTriggers || [])],

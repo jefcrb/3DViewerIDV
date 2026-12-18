@@ -933,6 +933,30 @@ class Registry extends EventTarget {
         return { blur, focus: 0, key: 'auto' };
     }
 
+    // Lights with a glow flare (extras.flare), resolved for `camera`: live position, colour and
+    // intensity, so light animations drive the flare. Intensity 10 = the flare's set strength.
+    listFlares(camera) {
+        const out = [];
+        if (!camera) return out;
+        const camPos = camera.getWorldPosition(new THREE.Vector3());
+        for (const entry of this.lights.values()) {
+            const x = entry.spec.extras || {};
+            if (!(x.flare > 0) || !entry.threeObject.visible) continue;
+            const position = entry.threeObject.getWorldPosition(new THREE.Vector3());
+            const dist = Math.max(position.distanceTo(camPos), 0.5);
+            const strength = (x.flareStrength ?? 1) * Math.min(Math.max(entry.threeObject.intensity / 10, 0), 4) * x.flare;
+            if (strength <= 0.001) continue;
+            out.push({
+                position,
+                color: entry.threeObject.color,
+                strength,
+                size: (x.flareSize ?? 0.12) * Math.min(Math.max(15 / dist, 0.4), 2.5),
+                streak: x.flareStreak ?? 0.6
+            });
+        }
+        return out;
+    }
+
     _focusPoint(target) {
         const v = new THREE.Vector3();
         if (!target || target === 'characters') {

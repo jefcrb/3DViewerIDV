@@ -94,6 +94,7 @@ function animate(currentTime) {
     if (postFx) {
         postFx.setCamera(cam);
         postFx.setLens(cam === liveCamera ? registry.lensFor(liveCamera) : null);
+        postFx.setFlares(registry.listFlares(cam), cam);
         postFx.render(delta);
     } else {
         renderer.render(scene, cam);

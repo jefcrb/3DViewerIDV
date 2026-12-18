@@ -182,7 +182,7 @@ export function testFire(eventName) {
 
 // Bypasses firingAllowed so the Animations panel's Play button works in editor mode.
 export function playSequence(id, opts) {
-    sequencer.play(id, opts);
+    sequencer.play(id, { ...opts, force: true });     // editor Play always plays
 }
 
 export function stopSequence(id) {
